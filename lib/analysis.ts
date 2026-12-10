@@ -6,9 +6,11 @@ const STATS_N = 3; // partite (tra le ultime 5) per cui scarico le statistiche d
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const val = (t: any, type: string) => Number(t.statistics.find((s: any) => s.type === type)?.value) || 0;
 
-async function team(id: number): Promise<TS> {
-  const gs = (await af(`/fixtures?team=${id}&last=5`)).filter((x) => x.goals.home != null)
-    .sort((a, b) => a.fixture.timestamp - b.fixture.timestamp);
+async function team(id: number, season: number): Promise<TS> {
+  const gs = (await af(`/fixtures?team=${id}&season=${season}`))
+    .filter((x: any) => x.goals.home != null)
+    .sort((a: any, b: any) => a.fixture.timestamp - b.fixture.timestamp)
+    .slice(-5);
   let gf = 0, ga = 0; const form: string[] = [];
   for (const x of gs) {
     const home = x.teams.home.id === id, a = home ? x.goals.home : x.goals.away, b = home ? x.goals.away : x.goals.home;
@@ -17,7 +19,7 @@ async function team(id: number): Promise<TS> {
   const t = { cf: 0, ca: 0, sh: 0, sot: 0, n: 0 };
   for (const x of gs.slice(-STATS_N)) {
     const s = await af(`/fixtures/statistics?fixture=${x.fixture.id}`);
-    const me = s.find((y) => y.team.id === id), op = s.find((y) => y.team.id !== id);
+    const me = s.find((y: any) => y.team.id === id), op = s.find((y: any) => y.team.id !== id);
     if (!me || !op) continue;
     t.cf += val(me, "Corner Kicks"); t.ca += val(op, "Corner Kicks"); t.sh += val(me, "Total Shots"); t.sot += val(me, "Shots on Goal"); t.n++;
   }
@@ -26,9 +28,9 @@ async function team(id: number): Promise<TS> {
 }
 
 export async function buildAnalysis(f: Fx): Promise<Analysis> {
-  const h = await team(f.h.id), a = await team(f.a.id);
-  const inj = await af(`/injuries?fixture=${f.id}`);
-  const list = (id: number) => inj.filter((i) => i.team.id === id).slice(0, 6).map((i) => `${i.player.name} (${i.player.reason || i.player.type})`);
+  const h = await team(f.h.id, f.lg.season), a = await team(f.a.id, f.lg.season);
+  const inj = await af(`/injuries?fixture=${f.id}`).catch(() => []);
+  const list = (id: number) => inj.filter((i: any) => i.team.id === id).slice(0, 6).map((i: any) => `${i.player.name} (${i.player.reason || i.player.type})`);
   const injuries = { h: list(f.h.id), a: list(f.a.id) };
   const prompt = `Sei un analista di calcio. Partita: ${f.h.name} (casa) vs ${f.a.name} (trasferta), ${f.lg.name}.
 Dati ultime 5 gare (statistiche corner/tiri su ultime ${STATS_N}):
