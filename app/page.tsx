@@ -4,12 +4,6 @@ import Link from "next/link";
 import type { Day, Fx } from "@/lib/types";
 
 const hhmm = (d: string) => new Date(d).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Rome" });
-const dayLabel = (date: string, i: number) => {
-  if (i === 0) return "Oggi";
-  if (i === 1) return "Domani";
-  const s = new Intl.DateTimeFormat("it-IT", { weekday: "short", day: "numeric", timeZone: "Europe/Rome" }).format(new Date(date + "T12:00:00Z"));
-  return s.charAt(0).toUpperCase() + s.slice(1);
-};
 
 function Login({ onOk }: { onOk: () => void }) {
   const [pw, setPw] = useState(""); const [err, setErr] = useState("");
@@ -51,15 +45,13 @@ export default function Home() {
           {busy ? "Aggiorno…" : "Aggiorna lista"}
         </button>
       </header>
-      <div className="flex gap-2 overflow-x-auto p-1.5 rounded-2xl bg-card border border-line mb-5">
-        {(days || Array.from({ length: 7 }, (_, i) => ({ date: "" }))).map((d, i) => (
-          <button key={i} onClick={() => setTab(i)} className={`shrink-0 px-4 h-11 rounded-xl font-semibold text-sm transition ${tab === i ? "bg-em text-bg" : "text-zinc-400"}`}>
-            {d.date ? dayLabel(d.date, i) : i === 0 ? "Oggi" : i === 1 ? "Domani" : `+${i}g`}
-          </button>
+      <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-card border border-line mb-5">
+        {["Oggi", "Domani"].map((l, i) => (
+          <button key={l} onClick={() => setTab(i)} className={`h-12 rounded-xl font-semibold transition ${tab === i ? "bg-em text-bg" : "text-zinc-400"}`}>{l}</button>
         ))}
       </div>
       {err && <p className="rounded-2xl border border-am/40 bg-am/10 text-am p-4 mb-4 text-sm break-words">{err}</p>}
-      {!days && !err && <p className="text-zinc-400 py-10 text-center">Carico il palinsesto dei prossimi 7 giorni…</p>}
+      {!days && !err && <p className="text-zinc-400 py-10 text-center">Carico il palinsesto…</p>}
       {days && !groups.size && <p className="text-zinc-400 py-10 text-center">Nessuna partita dei campionati seguiti per questa data.</p>}
       {[...groups.values()].map((list) => (
         <section key={list[0].lg.id} className="mb-6">
