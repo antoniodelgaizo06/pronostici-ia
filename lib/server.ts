@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { createHash } from "crypto";
 import type { Fx } from "./types";
 
-export const LEAGUES = [135, 136, 39, 140, 78, 61, 2, 3, 6];
+export const LEAGUES = [135, 136, 39, 140, 78, 61, 2, 3, 848, 6];
 export const sb = () => createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
 export const token = () => createHash("sha256").update((process.env.APP_ACCESS_PASSWORD || "") + ":pronostici").digest("hex");
 export async function authed() { return !!process.env.APP_ACCESS_PASSWORD && (await cookies()).get("auth")?.value === token(); }
