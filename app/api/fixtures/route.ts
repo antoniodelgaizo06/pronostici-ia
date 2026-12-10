@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { LEAGUES, af, authed, nextDay, romeDay, sb, slim } from "@/lib/server";
+import { LEAGUES, addDays, af, authed, romeDay, sb, slim } from "@/lib/server";
 import type { Fx } from "@/lib/types";
 export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
@@ -7,7 +7,8 @@ export async function GET(req: Request) {
   try {
     const force = new URL(req.url).searchParams.get("refresh") === "1";
     const db = sb(), t = romeDay(), days: any[] = [];
-    for (const date of [t, nextDay(t)]) {
+    const dates = Array.from({ length: 7 }, (_, i) => addDays(t, i));
+    for (const date of dates) {
       const { data: row } = await db.from("daily_fixtures").select("*").eq("date", date).maybeSingle();
       let fx: Fx[] = row?.data ?? [], at: string = row?.updated_at;
       if (force || !row || Date.now() - Date.parse(row.updated_at) > 12 * 36e5) {
