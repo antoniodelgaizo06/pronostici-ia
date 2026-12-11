@@ -247,65 +247,107 @@ function buildRecentStats(fixtures: unknown[] | null, teamId: number): TS | null
   };
 }
 
-async function callGeminiWithSearchAndThinking(prompt: string): Promise<JsonObj> {
+async function discoverGeminiModels(apiKey: string): Promise<string[]> {
+  const defaults = ["gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"];
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return defaults;
+    const json = asObj(await res.json());
+    const models = asArr(json.models)
+      .map((m) => asObj(m))
+      .filter((m) => {
+        const methods = asArr(m.supportedGenerationMethods).map(String);
+        const name = String(m.name || "").toLowerCase();
+        return (
+          methods.includes("generateContent") &&
+          name.includes("gemini") &&
+          !name.includes("embedding") &&
+          !name.includes("aqa") &&
+          !name.includes("imagen") &&
+          !name.includes("veo") &&
+          !name.includes("tts") &&
+          !name.includes("audio") &&
+          !name.includes("robotics") &&
+          !name.includes("computer-use")
+        );
+      })
+      .map((m) => String(m.name || "").replace(/^models\//, ""));
+
+    if (!models.length) return defaults;
+
+    const priority = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash", "gemini-2.5-flash", "flash", "pro"];
+    models.sort((a, b) => {
+      const ia = priority.findIndex((p) => a.includes(p));
+      const ib = priority.findIndex((p) => b.includes(p));
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+
+    return Array.from(new Set(["gemini-3.8-flash", ...models]));
+  } catch {
+    return defaults;
+  }
+}
+
+async function callGeminiWithSearch(prompt: string): Promise<JsonObj> {
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY mancante nelle variabili d'ambiente.");
 
-  const attempts: Array<{ model: string; useThinking: boolean }> = [
-    { model: "gemini-3.8-flash", useThinking: true },
-    { model: "gemini-3.8-flash", useThinking: false },
-    { model: "gemini-3.8-pro", useThinking: false },
-  ];
-  let lastError = "";
+  const models = await discoverGeminiModels(apiKey);
+  const errors: string[] = [];
 
-  for (const { model, useThinking } of attempts) {
-    try {
-      const generationConfig: Record<string, unknown> = { temperature: 0.25 };
-      if (useThinking) {
-        generationConfig.thinkingConfig = { thinkingBudget: 2048 };
-      }
-
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            tools: [{ google_search: {} }],
-            generationConfig,
-          }),
+  for (const model of models.slice(0, 6)) {
+    for (const useSearch of [true, false]) {
+      try {
+        const body: Record<string, unknown> = {
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.25 },
+        };
+        if (useSearch) {
+          body.tools = [{ google_search: {} }];
         }
-      );
 
-      if (!res.ok) {
-        const errText = await res.text();
-        lastError = `${model} (${res.status}): ${errText.slice(0, 180)}`;
-        continue;
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        );
+
+        if (!res.ok) {
+          const errText = await res.text();
+          errors.push(`${model}${useSearch ? "+search" : ""} (${res.status}): ${errText.slice(0, 140)}`);
+          if (res.status === 404) break;
+          continue;
+        }
+
+        const data = asObj(await res.json());
+        const candidates = asArr(data.candidates);
+        const content = asObj(asObj(candidates[0]).content);
+        const parts = asArr(content.parts);
+        const textPart = parts
+          .map((p) => asObj(p))
+          .filter((p) => typeof p.text === "string" && !p.thought)
+          .map((p) => String(p.text))
+          .join("\n");
+
+        if (!textPart) {
+          errors.push(`${model}: risposta vuota`);
+          continue;
+        }
+
+        return extractJson(textPart);
+      } catch (e: unknown) {
+        errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
       }
-
-      const data = asObj(await res.json());
-      const candidates = asArr(data.candidates);
-      const content = asObj(asObj(candidates[0]).content);
-      const parts = asArr(content.parts);
-      const textPart = parts
-        .map((p) => asObj(p))
-        .filter((p) => typeof p.text === "string" && !p.thought)
-        .map((p) => String(p.text))
-        .join("\n");
-
-      if (!textPart) {
-        lastError = `${model}: risposta vuota`;
-        continue;
-      }
-
-      return extractJson(textPart);
-    } catch (e: unknown) {
-      lastError = e instanceof Error ? e.message : String(e);
     }
   }
 
-  throw new Error(`Errore analisi IA: ${lastError}`);
+  throw new Error(`Errore analisi IA: ${errors.slice(0, 2).join(" | ")}`);
 }
 
 export async function GET(
@@ -556,7 +598,7 @@ Restituisci ESCLUSIVAMENTE un oggetto JSON valido con questa struttura esatta:
   "analisi_tattica": "Analisi tattica sintetica ma dettagliata (4-6 righe) su moduli 2026/2027, assenze chiave, ritmi gara e coerenza con le probabilità Poisson."
 }`;
 
-    const aiRaw = await callGeminiWithSearchAndThinking(prompt);
+    const aiRaw = await callGeminiWithSearch(prompt);
     const statsUpd = asObj(aiRaw.stats_aggiornate);
 
     const mergeStats = (base: TS, updRaw: unknown): TS => {
