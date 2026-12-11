@@ -94,7 +94,11 @@ async function fetchApiFootball(path: string): Promise<unknown[] | null> {
       };
 
   try {
-    const res = await fetch(`${baseUrl}${path}`, { headers, cache: "no-store" });
+    const res = await fetch(`${baseUrl}${path}`, {
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
     if (!res.ok) return null;
     const json = asObj(await res.json());
     return Array.isArray(json.response) && json.response.length > 0 ? json.response : null;
@@ -134,6 +138,7 @@ async function findFixtureFallback(
     const res = await fetch(`${req.nextUrl.origin}/api/fixtures`, {
       headers: { cookie: req.headers.get("cookie") || "" },
       cache: "no-store",
+      signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
       const json = asObj(await res.json());
@@ -232,7 +237,7 @@ async function discoverGeminiModels(apiKey: string): Promise<string[]> {
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { cache: "no-store" }
+      { cache: "no-store", signal: AbortSignal.timeout(6000) }
     );
     if (!res.ok) return defaults;
     const json = asObj(await res.json());
@@ -271,60 +276,65 @@ async function discoverGeminiModels(apiKey: string): Promise<string[]> {
   }
 }
 
-async function runSearchAgent(
+async function runGeminiCall(
   apiKey: string,
   models: string[],
   prompt: string,
+  useSearch: boolean,
   temperature = 0.15
 ): Promise<JsonObj> {
   const errors: string[] = [];
 
-  for (const model of models.slice(0, 4)) {
-    for (const toolPayload of [{ google_search: {} }, { googleSearch: {} }]) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: prompt }] }],
-              tools: [toolPayload],
-              generationConfig: { temperature },
-            }),
-          }
-        );
-
-        if (!res.ok) {
-          const errText = await res.text();
-          errors.push(`${model} (${res.status}): ${errText.slice(0, 120)}`);
-          if (res.status === 404) break;
-          continue;
-        }
-
-        const data = asObj(await res.json());
-        const candidates = asArr(data.candidates);
-        const content = asObj(asObj(candidates[0]).content);
-        const parts = asArr(content.parts);
-        const textPart = parts
-          .map((p) => asObj(p))
-          .filter((p) => typeof p.text === "string" && !p.thought)
-          .map((p) => String(p.text))
-          .join("\n");
-
-        if (!textPart) {
-          errors.push(`${model}: risposta vuota`);
-          continue;
-        }
-
-        return extractJson(textPart);
-      } catch (e: unknown) {
-        errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+  for (const model of models.slice(0, 3)) {
+    try {
+      const body: Record<string, unknown> = {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: useSearch
+          ? { temperature }
+          : { temperature, responseMimeType: "application/json" },
+      };
+      if (useSearch) {
+        body.tools = [{ google_search: {} }];
       }
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(useSearch ? 26000 : 14000),
+        }
+      );
+
+      if (!res.ok) {
+        const errText = await res.text();
+        errors.push(`${model} (${res.status}): ${errText.slice(0, 120)}`);
+        continue;
+      }
+
+      const data = asObj(await res.json());
+      const candidates = asArr(data.candidates);
+      const content = asObj(asObj(candidates[0]).content);
+      const parts = asArr(content.parts);
+      const textPart = parts
+        .map((p) => asObj(p))
+        .filter((p) => typeof p.text === "string" && !p.thought)
+        .map((p) => String(p.text))
+        .join("\n");
+
+      if (!textPart) {
+        errors.push(`${model}: risposta vuota`);
+        continue;
+      }
+
+      return extractJson(textPart);
+    } catch (e: unknown) {
+      errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
-  throw new Error(`Ricerca web fallita: ${errors.slice(0, 2).join(" | ")}`);
+  throw new Error(`Errore modello IA: ${errors.slice(0, 2).join(" | ")}`);
 }
 
 export async function GET(
@@ -365,7 +375,6 @@ export async function GET(
       }
     }
 
-    // 1. Recupero partita
     let fixture: Fx | null = null;
     const fxRaw = await fetchApiFootball(`/fixtures?id=${fixtureId}`);
 
@@ -414,7 +423,6 @@ export async function GET(
       );
     }
 
-    // 2. Dati API-Football + scoperta modelli Gemini in parallelo
     const [lineupsRaw, homeLastRaw, awayLastRaw, oddsRaw, models] = await Promise.all([
       fetchApiFootball(`/fixtures/lineups?fixture=${fixtureId}`),
       fixture.h.id ? fetchApiFootball(`/fixtures?team=${fixture.h.id}&last=5`) : Promise.resolve(null),
@@ -468,17 +476,14 @@ export async function GET(
         })
       : "oggi";
 
-    // 3. FASE 1: 3 AGENTI DI RICERCA WEB PARALLELI (zero campi null!)
-    const agentStatsPrompt = `Cerca su Google Search le statistiche reali aggiornate alla **stagione 2026/2027** (Diretta.it, Sofascore, FBref, WhoScored) per **${fixture.h.name}** e **${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
-Dati già noti da API: Casa ${JSON.stringify(apiHomeGoals)}, Trasferta ${JSON.stringify(apiAwayGoals)}.
-Devi trovare e restituire TUTTI i valori numerici reali (nessun null permesso):
-- Ultimi 5 risultati reali 2026/2027 ("V","N","P")
-- Media gol fatti a partita e media gol subiti a partita 2026/2027
-- Media calci d'angolo battuti e subiti a partita 2026/2027
-- Media tiri totali e tiri in porta a partita 2026/2027
-- 4 giocatori titolari della rosa 2026/2027 con le medie tiri più alte in questa stagione (nome, squadra, linea tiri consigliata es. "Over 1.5 Tiri" o "Over 0.5 Tiri in porta", fiducia 60-85, motivazione statistica reale 2026/2027).
+    // FASE 1: 3 Agenti di ricerca web paralleli (~12-18 secondi totali)
+    const agentStatsPrompt = `Cerca su Google Search le statistiche reali aggiornate alla **stagione 2026/2027** (Diretta.it, Sofascore, FBref) per **${fixture.h.name}** e **${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
+Dati già noti: Casa ${JSON.stringify(apiHomeGoals)}, Trasferta ${JSON.stringify(apiAwayGoals)}.
+Restituisci TUTTI i valori reali 2026/2027 (nessun null):
+- Ultime 5 gare ("V","N","P"), media gol fatti e subiti, media corner battuti e subiti, media tiri totali e in porta.
+- 4 giocatori titolari della rosa 2026/2027 con le medie tiri più alte in stagione.
 
-Rispondi SOLO in JSON valido:
+Rispondi SOLO in JSON:
 {
   "h": { "form": ["V","N","V","P","V"], "gol": 1.6, "subiti": 1.1, "corner": 5.4, "corner_conc": 4.2, "tiri": 13.5, "porta": 4.8 },
   "a": { "form": ["P","V","N","V","N"], "gol": 1.3, "subiti": 1.2, "corner": 4.7, "corner_conc": 4.9, "tiri": 11.8, "porta": 4.1 },
@@ -487,47 +492,24 @@ Rispondi SOLO in JSON valido:
   ]
 }`;
 
-    const agentLineupsPrompt = `Cerca su Google Search (Gazzetta dello Sport, Sky Sport, Fantacalcio.it, Sofascore, Transfermarkt) le **probabili formazioni ufficiali/giornalistiche e gli indisponibili reali della stagione 2026/2027** per **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
-${hasOfficialLineups ? `Formazioni ufficiali già disponibili: ${JSON.stringify(officialLineups)}.` : "Trova gli 11 titolari reali di oggi 2026/2027 per entrambe le squadre (con numero di maglia reale, cognome e ruolo P, D, C o A), il modulo tattico e l'allenatore attuale 2026/2027."}
-Trova anche la lista reale di infortunati e squalificati per questa partita (se una squadra non ha assenti, scrivi ["Nessun indisponibile"]).
-NON lasciare campi vuoti o null.
+    const agentLineupsPrompt = `Cerca su Google Search (Gazzetta, Sky Sport, Fantacalcio.it, Sofascore) le **probabili formazioni e gli indisponibili reali della stagione 2026/2027** per **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
+${hasOfficialLineups ? `Formazioni ufficiali già disponibili: ${JSON.stringify(officialLineups)}.` : "Trova gli 11 titolari reali di oggi 2026/2027 per entrambe le squadre (numero maglia, cognome, ruolo P/D/C/A), modulo e allenatore 2026/2027."}
+Trova anche infortunati e squalificati reali (se nessuno, scrivi ["Nessun indisponibile"]).
 
-Rispondi SOLO in JSON valido:
+Rispondi SOLO in JSON:
 {
-  "infortuni": {
-    "h": ["Giocatore (motivo)"],
-    "a": ["Giocatore (motivo)"]
-  },
+  "infortuni": { "h": ["Giocatore (motivo)"], "a": ["Giocatore (motivo)"] },
   "formazioni": {
-    "h": {
-      "modulo": "4-3-3",
-      "allenatore": "Allenatore",
-      "titolari": [
-        { "num": 1, "nome": "Portiere", "pos": "P" }
-      ]
-    },
-    "a": {
-      "modulo": "4-2-3-1",
-      "allenatore": "Allenatore",
-      "titolari": [
-        { "num": 1, "nome": "Portiere", "pos": "P" }
-      ]
-    }
+    "h": { "modulo": "4-3-3", "allenatore": "Allenatore", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] },
+    "a": { "modulo": "4-2-3-1", "allenatore": "Allenatore", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] }
   }
 }`;
 
-    const agentOddsPrompt = `Cerca su Google Search le quote reali dei bookmaker italiani **SNAI** ed **E-Play24** (e comparatori quote italiani come Oddschecker Italia, Superscommesse, Diretta.it) per **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
-Quote SNAI già rilevate dal feed API: ${JSON.stringify(snaiApiOdds)}.
-Devi trovare quote reali di mercato (numeri decimali > 1.05, nessun null permesso) per sia SNAI che E-Play24 su tutti questi mercati:
-- 1, X, 2, 1X, X2, 12
-- Over 2.5 e Under 2.5
-- Gol (GG) e NoGol (NG)
-- Corner (linea es. 9.5, quota Over e quota Under)
-- Tiri totali match (linea es. 23.5, quota Over) e Tiri in porta match (linea es. 8.5, quota Over)
-- Risultati esatti principali (es. 1-0, 2-1, 1-1, 2-0, 0-1, 1-2)
-- Quote tiri giocatore per i principali attaccanti/tiratori.
+    const agentOddsPrompt = `Cerca su Google Search le quote reali dei bookmaker italiani **SNAI** ed **E-Play24** (e comparatori quote italiani) per **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
+Quote SNAI già rilevate: ${JSON.stringify(snaiApiOdds)}.
+Restituisci quote decimali reali > 1.05 per SNAI ed E-Play24 su: 1, X, 2, 1X, X2, 12, Over/Under 2.5, Gol/NoGol, Corner, Tiri totali, Tiri in porta, Risultati esatti e Tiratori.
 
-Rispondi SOLO in JSON valido:
+Rispondi SOLO in JSON:
 {
   "esiti": {
     "1": { "snai": 2.10, "eplay24": 2.15 },
@@ -548,9 +530,7 @@ Rispondi SOLO in JSON valido:
     "1-0": { "snai": 7.50, "eplay24": 7.75 },
     "2-1": { "snai": 8.50, "eplay24": 8.75 },
     "1-1": { "snai": 6.50, "eplay24": 6.75 },
-    "2-0": { "snai": 9.50, "eplay24": 9.75 },
-    "0-1": { "snai": 9.00, "eplay24": 9.25 },
-    "1-2": { "snai": 11.00, "eplay24": 11.50 }
+    "2-0": { "snai": 9.50, "eplay24": 9.75 }
   },
   "quote_tiratori": [
     { "giocatore": "Cognome", "snai": 1.75, "eplay24": 1.78 }
@@ -558,12 +538,11 @@ Rispondi SOLO in JSON valido:
 }`;
 
     const [statsRes, lineupsRes, oddsRes] = await Promise.all([
-      runSearchAgent(apiKey, models, agentStatsPrompt, 0.15),
-      runSearchAgent(apiKey, models, agentLineupsPrompt, 0.15),
-      runSearchAgent(apiKey, models, agentOddsPrompt, 0.15),
+      runGeminiCall(apiKey, models, agentStatsPrompt, true, 0.15),
+      runGeminiCall(apiKey, models, agentLineupsPrompt, true, 0.15),
+      runGeminiCall(apiKey, models, agentOddsPrompt, true, 0.15),
     ]);
 
-    // 4. Costruzione statistiche reali + Modello matematico di Poisson
     const hRaw = asObj(statsRes.h);
     const aRaw = asObj(statsRes.a);
 
@@ -598,91 +577,45 @@ Rispondi SOLO in JSON valido:
 
     const poisson = calculatePoisson(statsH.gol, statsH.subiti, statsA.gol, statsA.subiti);
 
-    // 5. FASE 2: Sintesi finale coerente tra Poisson, Formazioni 26/27 e Quote SNAI/E-Play24
-    const synthesisPrompt = `Sei il capo analista di una sala scommesse italiana. Hai appena raccolto i dati reali 2026/2027 dai 3 ricercatori per **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}):
-- Statistiche reali 2026/2027: Casa ${JSON.stringify(statsH)}, Trasferta ${JSON.stringify(statsA)}
-- Probabilità matematiche Poisson: ${JSON.stringify(poisson)}
-- Formazioni e Indisponibili 2026/2027: ${JSON.stringify(officialLineups ?? lineupsRes)}
-- Tiratori individuati: ${JSON.stringify(statsRes.tiratori_stats)}
-- Quote SNAI e E-Play24 trovate: ${JSON.stringify(oddsRes)} (API SNAI: ${JSON.stringify(snaiApiOdds)})
+    // FASE 2: Sintesi JSON veloce (senza nuova ricerca web -> 2-3 secondi)
+    const synthesisPrompt = `Sei il capo analista sportivo. Unisci e armonizza questi dati reali 2026/2027 già raccolti per **${fixture.h.name} vs ${fixture.a.name}**:
+- Statistiche 2026/2027: Casa ${JSON.stringify(statsH)}, Trasferta ${JSON.stringify(statsA)}
+- Poisson: ${JSON.stringify(poisson)}
+- Formazioni e Indisponibili: ${JSON.stringify(officialLineups ?? lineupsRes)}
+- Tiratori: ${JSON.stringify(statsRes.tiratori_stats)}
+- Quote SNAI / E-Play24: ${JSON.stringify(oddsRes)} (API SNAI: ${JSON.stringify(snaiApiOdds)})
 
-COMPITO FINALE:
-Sintetizza l'analisi definitiva della partita. Regole tassative:
-1. ZERO campi null, ZERO stringhe vuote, ZERO array vuoti.
-2. Verifica che tutti e 4 i tiratori consigliati siano giocatori reali della rosa 2026/2027 presente nelle formazioni/squadre di questa gara e abbina a ciascuno la quota SNAI ed E-Play24 coerente con il mercato scelto.
-3. Assicurati che ogni squadra abbia tutti gli 11 titolari con numero di maglia, nome e ruolo (P, D, C, A).
-4. Scegli il pronostico principale più solido incrociando Poisson, assenze e quote reali SNAI/E-Play24.
-
-Restituisci ESCLUSIVAMENTE un JSON valido con questa struttura esatta:
+Regole: zero campi null, 11 titolari per squadra con num/nome/pos (P, D, C, A), 4 tiratori reali della rosa 2026/2027 con quote SNAI ed E-Play24.
+Restituisci JSON con struttura:
 {
-  "infortuni": {
-    "h": ["Nome (motivo)"],
-    "a": ["Nome (motivo)"]
-  },
+  "infortuni": { "h": ["..."], "a": ["..."] },
   "formazioni": {
-    "h": {
-      "modulo": "4-3-3",
-      "allenatore": "Nome",
-      "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }]
-    },
-    "a": {
-      "modulo": "4-2-3-1",
-      "allenatore": "Nome",
-      "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }]
-    }
+    "h": { "modulo": "4-3-3", "allenatore": "...", "titolari": [{ "num": 1, "nome": "...", "pos": "P" }] },
+    "a": { "modulo": "4-2-3-1", "allenatore": "...", "titolari": [{ "num": 1, "nome": "...", "pos": "P" }] }
   },
-  "pronostico_principale": {
-    "segno": "1X",
-    "fiducia": 75,
-    "quote": { "snai": 1.42, "eplay24": 1.45 }
-  },
+  "pronostico_principale": { "segno": "1X", "fiducia": 75, "quote": { "snai": 1.42, "eplay24": 1.45 } },
   "mercati_gol": {
     "over_under_2_5": { "scelta": "Over", "fiducia": 68, "quote": { "snai": 1.85, "eplay24": 1.88 } },
     "gol_nogol": { "scelta": "Gol", "fiducia": 70, "quote": { "snai": 1.75, "eplay24": 1.78 } }
   },
-  "mercati_corner": {
-    "stima": 10.1,
-    "linea": 9.5,
-    "scelta": "Over",
-    "fiducia": 66,
-    "quote": { "snai": 1.80, "eplay24": 1.83 }
-  },
+  "mercati_corner": { "stima": 10.1, "linea": 9.5, "scelta": "Over", "fiducia": 66, "quote": { "snai": 1.80, "eplay24": 1.83 } },
   "stima_tiri": {
-    "casa_totali": 14,
-    "trasferta_totali": 11,
-    "casa_porta": 5,
-    "trasferta_porta": 4,
-    "totale_match": 25,
-    "linea_totali": 23.5,
-    "scelta_totali": "Over",
-    "fiducia_totali": 68,
-    "quote_totali": { "snai": 1.82, "eplay24": 1.85 },
-    "totale_porta": 9,
-    "linea_porta": 8.5,
-    "scelta_porta": "Over",
-    "fiducia_porta": 66,
-    "quote_porta": { "snai": 1.85, "eplay24": 1.88 }
+    "casa_totali": 14, "trasferta_totali": 11, "casa_porta": 5, "trasferta_porta": 4,
+    "totale_match": 25, "linea_totali": 23.5, "scelta_totali": "Over", "fiducia_totali": 68, "quote_totali": { "snai": 1.82, "eplay24": 1.85 },
+    "totale_porta": 9, "linea_porta": 8.5, "scelta_porta": "Over", "fiducia_porta": 66, "quote_porta": { "snai": 1.85, "eplay24": 1.88 }
   },
   "tiratori": [
-    {
-      "giocatore": "Nome Cognome",
-      "squadra": "${fixture.h.name}",
-      "mercato": "Over 1.5 Tiri",
-      "fiducia": 72,
-      "quote": { "snai": 1.75, "eplay24": 1.78 },
-      "motivo": "Spiegazione tecnica basata sulle medie 2026/2027."
-    }
+    { "giocatore": "...", "squadra": "${fixture.h.name}", "mercato": "Over 1.5 Tiri", "fiducia": 72, "quote": { "snai": 1.75, "eplay24": 1.78 }, "motivo": "..." }
   ],
   "risultato_esatto": {
-    "principale": "2-1",
-    "alternativo": "1-1",
+    "principale": "2-1", "alternativo": "1-1",
     "quote_principale": { "snai": 8.50, "eplay24": 8.75 },
     "quote_alternativo": { "snai": 6.50, "eplay24": 6.75 }
   },
-  "analisi_tattica": "Analisi tattica completa (5-6 righe) su moduli 2026/2027, infortuni, ritmi e valore quote SNAI/E-Play24."
+  "analisi_tattica": "Analisi tattica completa (5-6 righe) su moduli 2026/2027, infortuni, ritmi e quote SNAI/E-Play24."
 }`;
 
-    const finalAi = await runSearchAgent(apiKey, models, synthesisPrompt, 0.2);
+    const finalAi = await runGeminiCall(apiKey, models, synthesisPrompt, false, 0.2);
 
     const normalizeFullLineup = (raw: unknown, fallbackRaw: unknown): TeamLineup => {
       const r = asObj(raw);
