@@ -293,7 +293,7 @@ async function runSingleFastSearch(
             tools: [{ google_search: {} }],
             generationConfig,
           }),
-          signal: AbortSignal.timeout(24000),
+          signal: AbortSignal.timeout(22000),
         }
       );
 
@@ -357,7 +357,7 @@ export async function GET(
           .select("data")
           .eq("fixture_id", fixtureId)
           .maybeSingle();
-        if (cached?.data?.deep_v3 === true && cached?.data?.ai) {
+        if (cached?.data?.deep_v2 === true && cached?.data?.ai) {
           return NextResponse.json(cached.data);
         }
       } catch {
@@ -614,7 +614,7 @@ Restituisci SOLO un JSON valido senza markdown, compilando tutti i campi con val
       });
 
     const analysis: Analysis = {
-      deep_v3: true,
+      deep_v2: true,
       fixture,
       stats: { h: statsH, a: statsA },
       injuries: { h: injuriesH, a: injuriesA },
