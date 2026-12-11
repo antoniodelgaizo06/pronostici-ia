@@ -170,11 +170,52 @@ function parseSquad(raw: unknown[] | null): PlayerXI[] {
     .filter((p) => p.nome.length > 0);
 }
 
+async function discoverModels(apiKey: string): Promise<string[]> {
+  const fallback = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash"];
+  const bad = ["tts", "audio", "image", "vision", "embedding", "aqa", "robotics", "computer", "veo", "lyria", "imagen"];
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return fallback;
+    const list = asArr(asObj(await res.json()).models)
+      .map(asObj)
+      .filter((m) => {
+        const methods = asArr(m.supportedGenerationMethods).map(String);
+        const name = String(m.name || "").toLowerCase();
+        return methods.includes("generateContent") && name.includes("gemini") && !bad.some((b) => name.includes(b));
+      })
+      .map((m) => String(m.name || "").replace(/^models\//, ""));
+
+    if (!list.length) return fallback;
+
+    list.sort((a, b) => {
+      const score = (s: string) => {
+        let pts = 0;
+        if (s.includes("flash")) pts += 50;
+        if (!s.includes("lite")) pts += 20;
+        if (s.includes("3.8")) pts += 15;
+        else if (s.includes("3.5")) pts += 12;
+        else if (s.includes("3")) pts += 10;
+        return pts;
+      };
+      return score(b) - score(a);
+    });
+
+    return Array.from(new Set(list));
+  } catch {
+    return fallback;
+  }
+}
+
 async function callGemini(apiKey: string, model: string, prompt: string, withSearch: boolean): Promise<JsonObj> {
   const cfg: Record<string, unknown> = { temperature: 0.1 };
-  if (model.includes("2.5")) cfg.thinkingConfig = { thinkingBudget: 0 };
   if (!withSearch) cfg.responseMimeType = "application/json";
-  const body: Record<string, unknown> = { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: cfg };
+  const body: Record<string, unknown> = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: cfg,
+  };
   if (withSearch) body.tools = [{ google_search: {} }];
 
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
@@ -191,13 +232,12 @@ async function callGemini(apiKey: string, model: string, prompt: string, withSea
   return extractJson(txt);
 }
 
-async function runLiveSearch(apiKey: string, prompt: string): Promise<JsonObj> {
-  const models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"];
+async function runLiveSearch(apiKey: string, models: string[], prompt: string): Promise<JsonObj> {
   const errs: string[] = [];
-  for (const m of models) {
+  for (const m of models.slice(0, 4)) {
     try { return await callGemini(apiKey, m, prompt, true); } catch (e: unknown) { errs.push(e instanceof Error ? e.message : String(e)); }
   }
-  for (const m of models.slice(0, 2)) {
+  for (const m of models.slice(0, 3)) {
     try { return await callGemini(apiKey, m, prompt, false); } catch (e: unknown) { errs.push(e instanceof Error ? e.message : String(e)); }
   }
   throw new Error(`Ricerca live non disponibile: ${errs.join(" | ")}`);
@@ -254,11 +294,11 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
     }
     const fixture: Fx = found;
 
-    // Massimo 3 chiamate API-Football per risparmiare la quota giornaliera
-    const [oddsRaw, squadHRaw, squadARaw] = await Promise.all([
+    const [oddsRaw, squadHRaw, squadARaw, models] = await Promise.all([
       fetchApiFootball(`/odds?fixture=${fixtureId}`),
       fixture.h.id ? fetchApiFootball(`/players/squads?team=${fixture.h.id}`) : Promise.resolve(null),
       fixture.a.id ? fetchApiFootball(`/players/squads?team=${fixture.a.id}`) : Promise.resolve(null),
+      discoverModels(apiKey),
     ]);
 
     const mktOdds = extractMarketOdds(oddsRaw);
@@ -270,14 +310,15 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       : "11 dicembre 2026";
 
     const prompt = `Sei un analista calcistico italiano. Oggi è ${dateLabel} (stagione 2026/2027).
-Esegui una ricerca web aggiornata ad oggi (${dateLabel}) per:
+Cerca su Google Search le informazioni aggiornate ad oggi (${dateLabel}):
 1) "probabili formazioni ${fixture.h.name} ${fixture.a.name} ${dateLabel}"
 2) "quote ${fixture.h.name} ${fixture.a.name} snai"
-${squadH.length ? `Rosa attuale ${fixture.h.name}: ${squadH.map((p) => p.nome).join(", ")}.` : ""}
-${squadA.length ? `Rosa attuale ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
+3) "rosa ${fixture.h.name} 2026 2027" e "rosa ${fixture.a.name} 2026 2027"
+${squadH.length ? `Rosa API ${fixture.h.name}: ${squadH.map((p) => p.nome).join(", ")}.` : ""}
+${squadA.length ? `Rosa API ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
 ${Object.keys(mktOdds.mw).length ? `Quote live API: 1X2=${JSON.stringify(mktOdds.mw)}, O/U2.5=${JSON.stringify(mktOdds.ou25)}, GG=${JSON.stringify(mktOdds.gg)}.` : ""}
 
-IMPORTANTE: Inserisci SOLO giocatori effettivamente tesserati in ${fixture.h.name} e ${fixture.a.name} nella stagione 2026/2027 e quote reali aggiornate ad oggi.
+REGOLA FONDAMENTALE: Verifica dai risultati web di oggi che ogni singolo titolare e tiratore giochi davvero in ${fixture.h.name} o ${fixture.a.name} a dicembre 2026 (scarta giocatori ceduti nelle estati 2024, 2025 o 2026) e usa le quote reali di oggi.
 Restituisci SOLO JSON valido senza markdown:
 {
   "stats": {
@@ -305,7 +346,7 @@ Restituisci SOLO JSON valido senza markdown:
   "analisi_tattica": "Analisi tattica aggiornata ad oggi (4-5 righe)."
 }`;
 
-    const ai = await runLiveSearch(apiKey, prompt);
+    const ai = await runLiveSearch(apiKey, models, prompt);
     const sObj = asObj(ai.stats);
     const hR = asObj(sObj.h);
     const aR = asObj(sObj.a);
