@@ -59,7 +59,7 @@ async function fetchApiFootball(path: string): Promise<unknown[] | null> {
     ? { "x-apisports-key": direct }
     : { "x-rapidapi-key": rapid!, "x-rapidapi-host": "api-football-v1.p.rapidapi.com" };
   try {
-    const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(6000) });
+    const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(4500) });
     if (!res.ok) return null;
     const json = asObj(await res.json());
     if (Object.keys(asObj(json.errors)).length > 0) {
@@ -91,7 +91,7 @@ async function findFixtureFallback(sb: ReturnType<typeof getSupabase>, req: Next
     const res = await fetch(`${req.nextUrl.origin}/api/fixtures`, {
       headers: { cookie: req.headers.get("cookie") || "" },
       cache: "no-store",
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(4500),
     });
     if (res.ok) {
       const json = asObj(await res.json());
@@ -170,12 +170,12 @@ function parseSquad(raw: unknown[] | null): PlayerXI[] {
 }
 
 async function discoverModels(apiKey: string): Promise<string[]> {
-  const fallback = ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash"];
+  const fallback = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash-preview"];
   const bad = ["tts", "audio", "image", "vision", "embedding", "aqa", "robotics", "computer", "veo", "lyria", "imagen", "gemma"];
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
       cache: "no-store",
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return fallback;
     const list = asArr(asObj(await res.json()).models)
@@ -190,14 +190,7 @@ async function discoverModels(apiKey: string): Promise<string[]> {
     if (!list.length) return fallback;
 
     list.sort((a, b) => {
-      const score = (s: string) => {
-        let pts = 0;
-        if (!s.includes("lite")) pts += 10;
-        if (s.includes("3.8")) pts += 25;
-        else if (s.includes("3.5")) pts += 20;
-        else if (s.includes("3")) pts += 15;
-        return pts;
-      };
+      const score = (s: string) => (!s.includes("lite") ? 10 : 0) + (s.includes("3.8") ? 25 : s.includes("3.5") ? 20 : s.includes("3") ? 15 : 0);
       return score(b) - score(a);
     });
 
@@ -207,38 +200,43 @@ async function discoverModels(apiKey: string): Promise<string[]> {
   }
 }
 
+async function queryGeminiModel(apiKey: string, model: string, prompt: string, withThinking: boolean): Promise<JsonObj> {
+  const cfg: Record<string, unknown> = { temperature: 0.1 };
+  if (withThinking) cfg.thinkingConfig = { thinkingLevel: "MEDIUM" };
+
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: cfg,
+    }),
+    signal: AbortSignal.timeout(45000),
+  });
+
+  if (res.status === 400 && withThinking) {
+    return queryGeminiModel(apiKey, model, prompt, false);
+  }
+  if (!res.ok) throw new Error(`${model} (${res.status})`);
+
+  const data = asObj(await res.json());
+  const parts = asArr(asObj(asObj(asArr(data.candidates)[0]).content).parts);
+  const txt = parts.map(asObj).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
+  if (!txt) throw new Error(`${model}: vuoto`);
+  return extractJson(txt);
+}
+
 async function runLiveSearch(apiKey: string, models: string[], prompt: string): Promise<JsonObj> {
   const errs: string[] = [];
-  // SOLO con Google Search attivo: mai offline per evitare rose 2023/2024
-  for (const model of models.slice(0, 5)) {
+  for (const model of models.slice(0, 3)) {
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          tools: [{ google_search: {} }],
-          generationConfig: { temperature: 0.1 },
-        }),
-        signal: AbortSignal.timeout(22000),
-      });
-      if (!res.ok) {
-        errs.push(`${model} (${res.status})`);
-        continue;
-      }
-      const data = asObj(await res.json());
-      const parts = asArr(asObj(asObj(asArr(data.candidates)[0]).content).parts);
-      const txt = parts.map(asObj).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
-      if (!txt) {
-        errs.push(`${model}: vuoto`);
-        continue;
-      }
-      return extractJson(txt);
+      return await queryGeminiModel(apiKey, model, prompt, true);
     } catch (e: unknown) {
-      errs.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+      errs.push(e instanceof Error ? e.message : String(e));
     }
   }
-  throw new Error(`Ricerca web Google momentaneamente satura (${errs.join(" | ")}). Riprova tra 15 secondi.`);
+  throw new Error(`Ricerca web fallita: ${errs.join(" | ")}`);
 }
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -307,17 +305,13 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       ? new Date(fixture.date).toLocaleDateString("it-IT", { timeZone: "Europe/Rome", day: "numeric", month: "long", year: "numeric" })
       : "11 dicembre 2026";
 
-    const prompt = `Sei un analista calcistico italiano. Oggi è ${dateLabel} (stagione 2026/2027).
-Cerca su Google Search le informazioni aggiornate ad oggi (${dateLabel}):
-1) "probabili formazioni ${fixture.h.name} ${fixture.a.name} ${dateLabel}"
-2) "quote ${fixture.h.name} ${fixture.a.name} snai"
-3) "rosa ${fixture.h.name} 2026 2027" e "rosa ${fixture.a.name} 2026 2027"
-${squadH.length ? `Rosa API ${fixture.h.name}: ${squadH.map((p) => p.nome).join(", ")}.` : ""}
-${squadA.length ? `Rosa API ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
+    const prompt = `Analista calcistico italiano. Oggi è ${dateLabel} (stagione 2026/2027).
+Cerca su Google Search: "probabili formazioni ${fixture.h.name} ${fixture.a.name} ${dateLabel} quote snai".
+${squadH.length ? `Rosa ${fixture.h.name}: ${squadH.map((p) => p.nome).join(", ")}.` : ""}
+${squadA.length ? `Rosa ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
 ${Object.keys(mktOdds.mw).length ? `Quote live API: 1X2=${JSON.stringify(mktOdds.mw)}, O/U2.5=${JSON.stringify(mktOdds.ou25)}, GG=${JSON.stringify(mktOdds.gg)}.` : ""}
 
-VIETATO usare rose del 2023/2024 o 2024/2025. Inserisci SOLO allenatore e titolari effettivi di dicembre 2026 e quote reali di oggi.
-Restituisci SOLO JSON valido senza markdown:
+Usa SOLO giocatori reali della stagione 2026/2027 (zero giocatori ceduti in stagioni passate) e quote reali di oggi. Rispondi SOLO con JSON compatto valido senza markdown:
 {
   "stats": {
     "h": { "form": ["V","N","V","P","V"], "gol": 1.6, "subiti": 1.1, "corner": 5.4, "corner_conc": 4.2, "tiri": 13.5, "porta": 4.8 },
@@ -339,9 +333,9 @@ Restituisci SOLO JSON valido senza markdown:
     "totale_match": 25, "linea_totali": 23.5, "scelta_totali": "Over", "fiducia_totali": 67, "quote_totali": { "snai": 1.82, "eplay24": 1.85 },
     "totale_porta": 9, "linea_porta": 8.5, "scelta_porta": "Over", "fiducia_porta": 65, "quote_porta": { "snai": 1.85, "eplay24": 1.88 }
   },
-  "tiratori": [{ "giocatore": "Nome Cognome", "squadra": "${fixture.h.name}", "mercato": "Over 1.5 Tiri", "fiducia": 70, "quote": { "snai": 1.75, "eplay24": 1.78 }, "motivo": "Rendimento tiri 2026/2027." }],
+  "tiratori": [{ "giocatore": "Nome Cognome", "squadra": "${fixture.h.name}", "mercato": "Over 1.5 Tiri", "fiducia": 70, "quote": { "snai": 1.75, "eplay24": 1.78 }, "motivo": "Media tiri 26/27." }],
   "risultato_esatto": { "principale": "2-1", "alternativo": "1-1", "quote_principale": { "snai": 8.5, "eplay24": 8.75 }, "quote_alternativo": { "snai": 6.5, "eplay24": 6.75 } },
-  "analisi_tattica": "Analisi tattica aggiornata ad oggi (4-5 righe)."
+  "analisi_tattica": "Analisi tattica 26/27 (3-4 righe)."
 }`;
 
     const ai = await runLiveSearch(apiKey, models, prompt);
