@@ -17,8 +17,8 @@ const posRank = (p: string) => ({ G: 0, P: 0, D: 1, M: 2, C: 2, F: 3, A: 3 }[p?.
 type SlipItem = {
   key: string;
   label: string;
-  snai: number | null;
-  eplay24: number | null;
+  snai: number;
+  eplay24: number;
 };
 
 function ConfidenceRing({ value, size = 76 }: { value: number; size?: number }) {
@@ -56,31 +56,17 @@ function ConfidenceRing({ value, size = 76 }: { value: number; size?: number }) 
   );
 }
 
-function OddsBadges({
-  quote,
-  fiducia,
-  showMissing = true,
-}: {
-  quote?: OddsPair;
-  fiducia?: number;
-  showMissing?: boolean;
-}) {
-  const snai = quote?.snai ?? null;
-  const eplay24 = quote?.eplay24 ?? null;
-  if (!showMissing && snai == null && eplay24 == null) return null;
-
-  const bestOdd = Math.max(snai || 0, eplay24 || 0);
+function OddsBadges({ quote, fiducia }: { quote: OddsPair; fiducia?: number }) {
+  const bestOdd = Math.max(quote.snai, quote.eplay24);
   const value = fiducia != null && isValueBet(fiducia, bestOdd);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 mt-2">
       <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-700/80 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 num">
-        <span className="text-[10px] font-bold text-emerald-400">SNAI</span>
-        {snai != null ? `@${snai.toFixed(2)}` : <span className="text-zinc-500">N/D</span>}
+        <span className="text-[10px] font-bold text-emerald-400">SNAI</span>@{quote.snai.toFixed(2)}
       </span>
       <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-700/80 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 num">
-        <span className="text-[10px] font-bold text-amber-400">E-PLAY24</span>
-        {eplay24 != null ? `@${eplay24.toFixed(2)}` : <span className="text-zinc-500">N/D</span>}
+        <span className="text-[10px] font-bold text-amber-400">E-PLAY24</span>@{quote.eplay24.toFixed(2)}
       </span>
       {value && (
         <span className="inline-flex items-center rounded-lg bg-em/20 border border-em/60 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-em">
@@ -209,17 +195,15 @@ function TacticalPitch({ team, lineup, accent }: { team: string; lineup: TeamLin
       <div className="flex items-center justify-between mb-2.5 text-xs">
         <div className="font-bold text-zinc-100 truncate">
           {team}{" "}
-          {lineup.modulo && (
-            <span
-              className={`ml-1.5 num px-2 py-0.5 rounded font-extrabold ${
-                accent === "em" ? "bg-em/15 text-em" : "bg-am/15 text-am"
-              }`}
-            >
-              {lineup.modulo}
-            </span>
-          )}
+          <span
+            className={`ml-1.5 num px-2 py-0.5 rounded font-extrabold ${
+              accent === "em" ? "bg-em/15 text-em" : "bg-am/15 text-am"
+            }`}
+          >
+            {lineup.modulo}
+          </span>
         </div>
-        {lineup.allenatore && <span className="text-zinc-400 truncate max-w-[140px]">All. {lineup.allenatore}</span>}
+        <span className="text-zinc-400 truncate max-w-[140px]">All. {lineup.allenatore}</span>
       </div>
 
       <div className="relative rounded-2xl border border-emerald-500/25 bg-gradient-to-b from-emerald-950/60 via-emerald-900/35 to-emerald-950/60 px-2 py-4 overflow-hidden">
@@ -261,16 +245,14 @@ function LineupCol({ team, l, accent }: { team: string; l: TeamLineup; accent: "
     <div className="min-w-0">
       <div className="font-semibold text-sm truncate">{team}</div>
       <div className="flex items-center gap-1.5 mt-1 mb-2.5">
-        {l.modulo && (
-          <span
-            className={`num text-xs font-bold px-2 py-0.5 rounded-md ${
-              accent === "em" ? "bg-em/15 text-em" : "bg-am/15 text-am"
-            }`}
-          >
-            {l.modulo}
-          </span>
-        )}
-        {l.allenatore && <span className="text-xs text-zinc-400 truncate">{l.allenatore}</span>}
+        <span
+          className={`num text-xs font-bold px-2 py-0.5 rounded-md ${
+            accent === "em" ? "bg-em/15 text-em" : "bg-am/15 text-am"
+          }`}
+        >
+          {l.modulo}
+        </span>
+        <span className="text-xs text-zinc-400 truncate">{l.allenatore}</span>
       </div>
       <ul className="space-y-1.5">
         {sorted.map((p, idx) => (
@@ -278,7 +260,7 @@ function LineupCol({ team, l, accent }: { team: string; l: TeamLineup; accent: "
             <span className="w-5 h-5 shrink-0 rounded bg-line text-zinc-300 font-bold flex items-center justify-center text-[10px]">
               {posIt(p.pos)}
             </span>
-            {p.num != null && <span className="num text-zinc-500 w-4 text-right shrink-0">{p.num}</span>}
+            <span className="num text-zinc-500 w-4 text-right shrink-0">{p.num}</span>
             <span className="truncate text-zinc-100">{p.nome}</span>
           </li>
         ))}
@@ -287,25 +269,36 @@ function LineupCol({ team, l, accent }: { team: string; l: TeamLineup; accent: "
   );
 }
 
-function MatchSkeleton({ back }: { back: React.ReactNode }) {
+function DeepResearchLoader({ back }: { back: React.ReactNode }) {
+  const [step, setStep] = useState(0);
+  const steps = [
+    "Agente 1: Ricerca statistiche reali e medie tiri 2026/2027…",
+    "Agente 2: Verifica formazioni titolari e infortunati della giornata…",
+    "Agente 3: Estrazione quote SNAI ed E-Play24 su tutti i mercati…",
+    "Calcolo matrice di Poisson e sintesi pronostici…",
+  ];
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setStep((prev) => (prev < steps.length - 1 ? prev + 1 : prev));
+    }, 8500);
+    return () => clearInterval(interval);
+  }, []);
+
   return (
     <main className="max-w-xl mx-auto px-4 pt-4 pb-16">
       {back}
-      <div className="space-y-4 mt-4 animate-pulse">
-        <div className="grid grid-cols-3 gap-4 py-4">
-          <div className="flex flex-col items-center gap-2">
-            <div className="w-16 h-16 rounded-full bg-card border border-line" />
-            <div className="h-4 w-24 rounded bg-card" />
-          </div>
-          <div className="flex flex-col items-center justify-center gap-2">
-            <div className="h-7 w-16 rounded bg-card" />
-            <div className="h-3 w-12 rounded bg-card" />
-          </div>
-          <div className="flex flex-col items-center gap-2">
-            <div className="w-16 h-16 rounded-full bg-card border border-line" />
-            <div className="h-4 w-24 rounded bg-card" />
-          </div>
+      <div className="rounded-2xl bg-card border border-em/40 p-5 mt-4 mb-5">
+        <div className="flex items-center gap-3 mb-2">
+          <span className="w-3 h-3 rounded-full bg-em animate-ping shrink-0" />
+          <div className="font-bold text-sm text-zinc-100">Ricerca approfondita 2026/2027 in corso</div>
         </div>
+        <p className="text-xs text-em font-medium">{steps[step]}</p>
+        <p className="text-[11px] text-zinc-400 mt-1.5">
+          Tempo stimato: 30–45 secondi per raccogliere tutti i dati reali senza campi vuoti.
+        </p>
+      </div>
+      <div className="space-y-4 animate-pulse">
         <div className="h-72 rounded-2xl bg-card border border-line" />
         <div className="h-32 rounded-2xl bg-card border border-line" />
         <div className="h-44 rounded-2xl bg-card border border-line" />
@@ -354,56 +347,51 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
       </main>
     );
 
-  if (!d) return <MatchSkeleton back={back} />;
+  if (!d) return <DeepResearchLoader back={back} />;
 
   const { fixture: f, stats: s, ai, lineups, injuries } = d;
   const poisson = calculatePoisson(s.h.gol, s.h.subiti, s.a.gol, s.a.subiti);
   const p = ai.pronostico_principale;
   const k = tone(p.fiducia);
   const st = ai.stima_tiri;
+
   const totTiri = st.totale_match ?? st.casa_totali + st.trasferta_totali;
   const totPorta = st.totale_porta ?? st.casa_porta + st.trasferta_porta;
 
-  const poissonShotsProb = st.linea_totali != null ? poissonOverProb(totTiri, st.linea_totali) : null;
+  const poissonShotsProb = poissonOverProb(totTiri, st.linea_totali);
   const poissonCornerProb = poissonOverProb(ai.mercati_corner.stima, ai.mercati_corner.linea);
-
-  const hasInjuries = (injuries?.h?.length || 0) > 0 || (injuries?.a?.length || 0) > 0;
 
   const slipOptions: SlipItem[] = [
     {
       key: "main",
       label: `Esito: ${p.segno}`,
-      snai: p.quote?.snai ?? null,
-      eplay24: p.quote?.eplay24 ?? null,
+      snai: p.quote.snai,
+      eplay24: p.quote.eplay24,
     },
     {
       key: "ou25",
       label: `${ai.mercati_gol.over_under_2_5.scelta} 2.5 Gol`,
-      snai: ai.mercati_gol.over_under_2_5.quote?.snai ?? null,
-      eplay24: ai.mercati_gol.over_under_2_5.quote?.eplay24 ?? null,
+      snai: ai.mercati_gol.over_under_2_5.quote.snai,
+      eplay24: ai.mercati_gol.over_under_2_5.quote.eplay24,
     },
     {
       key: "gg",
       label: ai.mercati_gol.gol_nogol.scelta,
-      snai: ai.mercati_gol.gol_nogol.quote?.snai ?? null,
-      eplay24: ai.mercati_gol.gol_nogol.quote?.eplay24 ?? null,
+      snai: ai.mercati_gol.gol_nogol.quote.snai,
+      eplay24: ai.mercati_gol.gol_nogol.quote.eplay24,
     },
     {
       key: "corner",
       label: `Corner ${ai.mercati_corner.scelta} ${ai.mercati_corner.linea}`,
-      snai: ai.mercati_corner.quote?.snai ?? null,
-      eplay24: ai.mercati_corner.quote?.eplay24 ?? null,
+      snai: ai.mercati_corner.quote.snai,
+      eplay24: ai.mercati_corner.quote.eplay24,
     },
-    ...(st.linea_totali != null && st.scelta_totali
-      ? [
-          {
-            key: "shots",
-            label: `Tiri ${st.scelta_totali} ${st.linea_totali}`,
-            snai: st.quote_totali?.snai ?? null,
-            eplay24: st.quote_totali?.eplay24 ?? null,
-          },
-        ]
-      : []),
+    {
+      key: "shots",
+      label: `Tiri ${st.scelta_totali} ${st.linea_totali}`,
+      snai: st.quote_totali.snai,
+      eplay24: st.quote_totali.eplay24,
+    },
   ];
 
   const toggleSlip = (key: string) => {
@@ -411,10 +399,8 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
   };
 
   const activeSlip = slipOptions.filter((o) => selectedKeys.includes(o.key));
-  const multSnai = activeSlip.reduce((acc, item) => (item.snai ? acc * item.snai : acc), 1);
-  const multEplay = activeSlip.reduce((acc, item) => (item.eplay24 ? acc * item.eplay24 : acc), 1);
-  const snaiCount = activeSlip.filter((x) => x.snai != null).length;
-  const eplayCount = activeSlip.filter((x) => x.eplay24 != null).length;
+  const multSnai = activeSlip.reduce((acc, item) => acc * item.snai, 1);
+  const multEplay = activeSlip.reduce((acc, item) => acc * item.eplay24, 1);
 
   return (
     <main className="max-w-xl mx-auto px-4 pb-16">
@@ -425,21 +411,21 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
           disabled={busy}
           className="h-9 px-3.5 rounded-full bg-card border border-line text-xs font-semibold active:scale-95 transition disabled:opacity-50 hover:border-em/40"
         >
-          {busy ? "Aggiorno analisi…" : "Ricalcola analisi"}
+          {busy ? "Aggiorno (30-45s)…" : "Ricalcola analisi"}
         </button>
       </div>
 
       {err && <p className="rounded-2xl border border-am/40 bg-am/10 text-am p-3 my-3 text-xs break-words">{err}</p>}
 
       <div className="flex items-center gap-2 text-zinc-400 text-xs font-semibold mb-4 mt-2">
-        <img src={f.lg.logo} alt="" className="w-5 h-5 object-contain" />
+        {f.lg.logo && <img src={f.lg.logo} alt="" className="w-5 h-5 object-contain" />}
         <span>{f.lg.name}</span>
       </div>
 
       <div className="grid grid-cols-3 items-start text-center mb-6">
         <div className="relative">
           <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 w-16 h-16 rounded-full bg-em/20 blur-xl" />
-          <img src={f.h.logo} alt="" className="relative w-16 h-16 object-contain mx-auto mb-2" />
+          {f.h.logo && <img src={f.h.logo} alt="" className="relative w-16 h-16 object-contain mx-auto mb-2" />}
           <div className="font-bold text-sm leading-tight">{f.h.name}</div>
           <Form s={s.h} />
         </div>
@@ -463,118 +449,106 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         </div>
         <div className="relative">
           <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 w-16 h-16 rounded-full bg-am/20 blur-xl" />
-          <img src={f.a.logo} alt="" className="relative w-16 h-16 object-contain mx-auto mb-2" />
+          {f.a.logo && <img src={f.a.logo} alt="" className="relative w-16 h-16 object-contain mx-auto mb-2" />}
           <div className="font-bold text-sm leading-tight">{f.a.name}</div>
           <Form s={s.a} />
         </div>
       </div>
 
-      {lineups && (
-        <Card
-          title="Formazioni 26/27"
-          right={
-            <div className="flex items-center gap-1.5">
-              <div className="inline-flex rounded-lg bg-bg border border-line p-0.5 text-[11px] font-semibold">
-                <button
-                  onClick={() => setLineupMode("pitch")}
-                  className={`px-2 py-0.5 rounded-md transition ${
-                    lineupMode === "pitch" ? "bg-card text-white" : "text-zinc-400"
-                  }`}
-                >
-                  Campo
-                </button>
-                <button
-                  onClick={() => setLineupMode("list")}
-                  className={`px-2 py-0.5 rounded-md transition ${
-                    lineupMode === "list" ? "bg-card text-white" : "text-zinc-400"
-                  }`}
-                >
-                  Lista
-                </button>
-              </div>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
-                  lineups.ufficiali
-                    ? "bg-em/15 text-em border-em/50"
-                    : "bg-am/15 text-am border-am/50"
+      <Card
+        title="Formazioni 26/27"
+        right={
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex rounded-lg bg-bg border border-line p-0.5 text-[11px] font-semibold">
+              <button
+                onClick={() => setLineupMode("pitch")}
+                className={`px-2 py-0.5 rounded-md transition ${
+                  lineupMode === "pitch" ? "bg-card text-white" : "text-zinc-400"
                 }`}
               >
-                {lineups.ufficiali ? "UFFICIALI" : "PROBABILI"}
-              </span>
+                Campo
+              </button>
+              <button
+                onClick={() => setLineupMode("list")}
+                className={`px-2 py-0.5 rounded-md transition ${
+                  lineupMode === "list" ? "bg-card text-white" : "text-zinc-400"
+                }`}
+              >
+                Lista
+              </button>
             </div>
-          }
-        >
-          {lineupMode === "pitch" ? (
-            <div>
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-bg border border-line mb-3">
-                <button
-                  onClick={() => setPitchSide("h")}
-                  className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
-                    pitchSide === "h" ? "bg-em text-bg" : "text-zinc-400"
-                  }`}
-                >
-                  {f.h.name}
-                </button>
-                <button
-                  onClick={() => setPitchSide("a")}
-                  className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
-                    pitchSide === "a" ? "bg-am text-bg" : "text-zinc-400"
-                  }`}
-                >
-                  {f.a.name}
-                </button>
-              </div>
-              {pitchSide === "h" ? (
-                <TacticalPitch team={f.h.name} lineup={lineups.h} accent="em" />
-              ) : (
-                <TacticalPitch team={f.a.name} lineup={lineups.a} accent="am" />
-              )}
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
+                lineups.ufficiali
+                  ? "bg-em/15 text-em border-em/50"
+                  : "bg-am/15 text-am border-am/50"
+              }`}
+            >
+              {lineups.ufficiali ? "UFFICIALI" : "PROBABILI"}
+            </span>
+          </div>
+        }
+      >
+        {lineupMode === "pitch" ? (
+          <div>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-bg border border-line mb-3">
+              <button
+                onClick={() => setPitchSide("h")}
+                className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
+                  pitchSide === "h" ? "bg-em text-bg" : "text-zinc-400"
+                }`}
+              >
+                {f.h.name}
+              </button>
+              <button
+                onClick={() => setPitchSide("a")}
+                className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
+                  pitchSide === "a" ? "bg-am text-bg" : "text-zinc-400"
+                }`}
+              >
+                {f.a.name}
+              </button>
             </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-3 divide-x divide-line">
-              <LineupCol team={f.h.name} l={lineups.h} accent="em" />
-              <div className="pl-3">
-                <LineupCol team={f.a.name} l={lineups.a} accent="am" />
-              </div>
-            </div>
-          )}
-        </Card>
-      )}
-
-      {hasInjuries && (
-        <Card title="Indisponibili e Squalificati">
-          <div className="grid grid-cols-2 gap-3 divide-x divide-line text-xs">
-            <div>
-              <div className="font-bold text-zinc-200 mb-1.5 truncate">{f.h.name}</div>
-              {injuries.h.length > 0 ? (
-                <ul className="space-y-1 text-zinc-400">
-                  {injuries.h.map((item, idx) => (
-                    <li key={idx} className="leading-snug">
-                      • {item}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-zinc-500">Nessun assente segnalato</p>
-              )}
-            </div>
+            {pitchSide === "h" ? (
+              <TacticalPitch team={f.h.name} lineup={lineups.h} accent="em" />
+            ) : (
+              <TacticalPitch team={f.a.name} lineup={lineups.a} accent="am" />
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 divide-x divide-line">
+            <LineupCol team={f.h.name} l={lineups.h} accent="em" />
             <div className="pl-3">
-              <div className="font-bold text-zinc-200 mb-1.5 truncate">{f.a.name}</div>
-              {injuries.a.length > 0 ? (
-                <ul className="space-y-1 text-zinc-400">
-                  {injuries.a.map((item, idx) => (
-                    <li key={idx} className="leading-snug">
-                      • {item}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-zinc-500">Nessun assente segnalato</p>
-              )}
+              <LineupCol team={f.a.name} l={lineups.a} accent="am" />
             </div>
           </div>
-        </Card>
-      )}
+        )}
+      </Card>
+
+      <Card title="Indisponibili e Squalificati">
+        <div className="grid grid-cols-2 gap-3 divide-x divide-line text-xs">
+          <div>
+            <div className="font-bold text-zinc-200 mb-1.5 truncate">{f.h.name}</div>
+            <ul className="space-y-1 text-zinc-400">
+              {injuries.h.map((item, idx) => (
+                <li key={idx} className="leading-snug">
+                  • {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="pl-3">
+            <div className="font-bold text-zinc-200 mb-1.5 truncate">{f.a.name}</div>
+            <ul className="space-y-1 text-zinc-400">
+              {injuries.a.map((item, idx) => (
+                <li key={idx} className="leading-snug">
+                  • {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </Card>
 
       <Card title="Esito consigliato" cls={k.b}>
         <div className="flex items-center justify-between gap-3">
@@ -658,7 +632,9 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
 
       <Card title="Risultato esatto" cls="border-em/50 bg-gradient-to-b from-em/15 to-card">
         <div className="text-center">
-          <div className="num text-6xl font-extrabold text-em tracking-tight">{ai.risultato_esatto.principale}</div>
+          <div className="num text-6xl font-extrabold text-em tracking-tight">
+            {ai.risultato_esatto.principale}
+          </div>
           <div className="flex justify-center">
             <OddsBadges quote={ai.risultato_esatto.quote_principale} />
           </div>
@@ -673,82 +649,72 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
 
       <Card
         title="Tiri totali e tiri in porta"
-        right={
-          poissonShotsProb != null && (
-            <span className="num text-[11px] text-zinc-400">Poisson Over: {poissonShotsProb}%</span>
-          )
-        }
+        right={<span className="num text-[11px] text-zinc-400">Poisson Over: {poissonShotsProb}%</span>}
       >
-        <Bar label="Tiri totali stimati" h={st.casa_totali} a={st.trasferta_totali} />
+        <Bar label="Tiri totali" h={st.casa_totali} a={st.trasferta_totali} />
         <div className="flex items-start justify-between gap-2 mb-5 pb-4 border-b border-line">
           <div>
             <div className="num text-2xl font-bold">{totTiri}</div>
             <div className="text-xs text-zinc-400">tiri totali match</div>
           </div>
-          {st.linea_totali != null && st.scelta_totali && st.fiducia_totali != null && (
-            <div className="text-right">
-              <Pick v={`${st.scelta_totali} ${st.linea_totali} Tiri`} c={st.fiducia_totali} />
-              <div className="flex justify-end">
-                <OddsBadges quote={st.quote_totali} fiducia={st.fiducia_totali} />
-              </div>
+          <div className="text-right">
+            <Pick v={`${st.scelta_totali} ${st.linea_totali} Tiri`} c={st.fiducia_totali} />
+            <div className="flex justify-end">
+              <OddsBadges quote={st.quote_totali} fiducia={st.fiducia_totali} />
             </div>
-          )}
+          </div>
         </div>
 
-        <Bar label="Tiri in porta stimati" h={st.casa_porta} a={st.trasferta_porta} />
+        <Bar label="Tiri in porta" h={st.casa_porta} a={st.trasferta_porta} />
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="num text-2xl font-bold">{totPorta}</div>
             <div className="text-xs text-zinc-400">in porta match</div>
           </div>
-          {st.linea_porta != null && st.scelta_porta && st.fiducia_porta != null && (
-            <div className="text-right">
-              <Pick v={`${st.scelta_porta} ${st.linea_porta} Porta`} c={st.fiducia_porta} />
-              <div className="flex justify-end">
-                <OddsBadges quote={st.quote_porta} fiducia={st.fiducia_porta} />
-              </div>
+          <div className="text-right">
+            <Pick v={`${st.scelta_porta} ${st.linea_porta} Porta`} c={st.fiducia_porta} />
+            <div className="flex justify-end">
+              <OddsBadges quote={st.quote_porta} fiducia={st.fiducia_porta} />
             </div>
-          )}
+          </div>
         </div>
       </Card>
 
-      {ai.tiratori && ai.tiratori.length > 0 && (
-        <Card title="Giocatori consigliati (tiri)">
-          <div className="space-y-3">
-            {ai.tiratori.map((g, i) => {
-              const inPorta = g.mercato.toLowerCase().includes("porta");
-              return (
-                <div key={i} className="rounded-xl bg-bg/70 border border-line p-3.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm truncate">{g.giocatore}</span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                            inPorta ? "bg-em/15 text-em" : "bg-am/15 text-am"
-                          }`}
-                        >
-                          {inPorta ? "In porta" : "Totali"}
-                        </span>
-                      </div>
-                      <div className="text-xs text-zinc-400 mt-0.5">{g.squadra}</div>
+      <Card title="Giocatori consigliati (tiri)">
+        <div className="space-y-3">
+          {ai.tiratori.map((g, i) => {
+            const inPorta = g.mercato.toLowerCase().includes("porta");
+            return (
+              <div key={i} className="rounded-xl bg-bg/70 border border-line p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm truncate">{g.giocatore}</span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                          inPorta ? "bg-em/15 text-em" : "bg-am/15 text-am"
+                        }`}
+                      >
+                        {inPorta ? "In porta" : "Totali"}
+                      </span>
                     </div>
-                    <Pick v={g.mercato} c={g.fiducia} />
+                    <div className="text-xs text-zinc-400 mt-0.5">{g.squadra}</div>
                   </div>
-                  <div className="mt-2 h-1.5 w-full rounded-full bg-line overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${g.fiducia >= 70 ? "bg-em" : "bg-am"}`}
-                      style={{ width: `${Math.min(100, Math.max(10, g.fiducia))}%` }}
-                    />
-                  </div>
-                  <OddsBadges quote={g.quote} fiducia={g.fiducia} />
-                  <p className="text-xs text-zinc-300 mt-2 leading-relaxed">{g.motivo}</p>
+                  <Pick v={g.mercato} c={g.fiducia} />
                 </div>
-              );
-            })}
-          </div>
-        </Card>
-      )}
+                <div className="mt-2 h-1.5 w-full rounded-full bg-line overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${g.fiducia >= 70 ? "bg-em" : "bg-am"}`}
+                    style={{ width: `${Math.min(100, Math.max(10, g.fiducia))}%` }}
+                  />
+                </div>
+                <OddsBadges quote={g.quote} fiducia={g.fiducia} />
+                <p className="text-xs text-zinc-300 mt-2 leading-relaxed">{g.motivo}</p>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
 
       <Card
         title="Calci d’angolo"
@@ -757,7 +723,7 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="num text-3xl font-bold">{ai.mercati_corner.stima}</div>
-            <div className="text-sm text-zinc-400">stima totale</div>
+            <div className="text-sm text-zinc-400">stima reale</div>
           </div>
           <div className="text-right">
             <Pick v={`${ai.mercati_corner.scelta} ${ai.mercati_corner.linea}`} c={ai.mercati_corner.fiducia} />
@@ -795,21 +761,11 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
           <div className="grid grid-cols-2 gap-2 pt-3 border-t border-line text-center">
             <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-2.5">
               <div className="text-[10px] font-bold text-emerald-400 uppercase">Quota Totale SNAI</div>
-              <div className="num text-xl font-extrabold text-white mt-0.5">
-                {snaiCount > 0 ? `@${multSnai.toFixed(2)}` : "N/D"}
-              </div>
-              <div className="text-[10px] text-zinc-500">
-                {snaiCount}/{activeSlip.length} quotati
-              </div>
+              <div className="num text-xl font-extrabold text-white mt-0.5">@{multSnai.toFixed(2)}</div>
             </div>
             <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-2.5">
               <div className="text-[10px] font-bold text-amber-400 uppercase">Quota Totale E-Play24</div>
-              <div className="num text-xl font-extrabold text-white mt-0.5">
-                {eplayCount > 0 ? `@${multEplay.toFixed(2)}` : "N/D"}
-              </div>
-              <div className="text-[10px] text-zinc-500">
-                {eplayCount}/{activeSlip.length} quotati
-              </div>
+              <div className="num text-xl font-extrabold text-white mt-0.5">@{multEplay.toFixed(2)}</div>
             </div>
           </div>
         )}
