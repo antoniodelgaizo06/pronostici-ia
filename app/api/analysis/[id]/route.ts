@@ -124,7 +124,6 @@ async function findFixtureFallback(
   req: NextRequest,
   fixtureId: number
 ): Promise<Fx | null> {
-  // 1. Cerca nella cache palinsesto su Supabase
   if (sb) {
     for (const table of ["days", "fixtures", "schedule"]) {
       try {
@@ -147,7 +146,6 @@ async function findFixtureFallback(
     }
   }
 
-  // 2. Recupera direttamente dall'endpoint /api/fixtures della Home
   try {
     const res = await fetch(`${req.nextUrl.origin}/api/fixtures`, {
       headers: { cookie: req.headers.get("cookie") || "" },
@@ -253,11 +251,20 @@ async function callGeminiWithSearchAndThinking(prompt: string): Promise<JsonObj>
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY mancante nelle variabili d'ambiente.");
 
-  const models = ["gemini-2.5-flash", "gemini-2.5-pro"];
+  const attempts: Array<{ model: string; useThinking: boolean }> = [
+    { model: "gemini-3.8-flash", useThinking: true },
+    { model: "gemini-3.8-flash", useThinking: false },
+    { model: "gemini-3.8-pro", useThinking: false },
+  ];
   let lastError = "";
 
-  for (const model of models) {
+  for (const { model, useThinking } of attempts) {
     try {
+      const generationConfig: Record<string, unknown> = { temperature: 0.25 };
+      if (useThinking) {
+        generationConfig.thinkingConfig = { thinkingBudget: 2048 };
+      }
+
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
@@ -266,10 +273,7 @@ async function callGeminiWithSearchAndThinking(prompt: string): Promise<JsonObj>
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
             tools: [{ google_search: {} }],
-            generationConfig: {
-              temperature: 0.25,
-              thinkingConfig: { thinkingBudget: 2048 },
-            },
+            generationConfig,
           }),
         }
       );
