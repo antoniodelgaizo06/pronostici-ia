@@ -270,18 +270,10 @@ function LineupCol({ team, l, accent }: { team: string; l: TeamLineup; accent: "
 }
 
 function DeepResearchLoader({ back }: { back: React.ReactNode }) {
-  const [step, setStep] = useState(0);
-  const steps = [
-    "Agente 1: Ricerca statistiche reali e medie tiri 2026/2027…",
-    "Agente 2: Verifica formazioni titolari e infortunati della giornata…",
-    "Agente 3: Estrazione quote SNAI ed E-Play24 su tutti i mercati…",
-    "Calcolo matrice di Poisson e sintesi pronostici…",
-  ];
+  const [sec, setSec] = useState(0);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setStep((prev) => (prev < steps.length - 1 ? prev + 1 : prev));
-    }, 5000);
+    const interval = setInterval(() => setSec((s) => s + 1), 1000);
     return () => clearInterval(interval);
   }, []);
 
@@ -289,13 +281,15 @@ function DeepResearchLoader({ back }: { back: React.ReactNode }) {
     <main className="max-w-xl mx-auto px-4 pt-4 pb-16">
       {back}
       <div className="rounded-2xl bg-card border border-em/40 p-5 mt-4 mb-5">
-        <div className="flex items-center gap-3 mb-2">
-          <span className="w-3 h-3 rounded-full bg-em animate-ping shrink-0" />
-          <div className="font-bold text-sm text-zinc-100">Ricerca approfondita 2026/2027 in corso</div>
+        <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center gap-3">
+            <span className="w-3 h-3 rounded-full bg-em animate-ping shrink-0" />
+            <div className="font-bold text-sm text-zinc-100">Analisi live 2026/2027 in corso</div>
+          </div>
+          <span className="num text-xs font-bold text-em">{sec}s</span>
         </div>
-        <p className="text-xs text-em font-medium">{steps[step]}</p>
-        <p className="text-[11px] text-zinc-400 mt-1.5">
-          Tempo stimato: 15–25 secondi per raccogliere tutti i dati reali.
+        <p className="text-xs text-zinc-300">
+          Recupero formazioni, statistiche tiri/corner, matrice di Poisson e quote SNAI / E-Play24…
         </p>
       </div>
       <div className="space-y-4 animate-pulse">
@@ -319,27 +313,38 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
   const load = async (refresh = false) => {
     setBusy(true);
     setErr("");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35000);
+
     try {
-      const r = await fetch(`/api/analysis/${id}${refresh ? "?refresh=1" : ""}`);
+      const r = await fetch(`/api/analysis/${id}${refresh ? "?refresh=1" : ""}`, {
+        signal: controller.signal,
+      });
       if (r.status === 401) {
         location.href = "/";
         return;
       }
       const rawText = await r.text();
-      let j: any = null;
+      let parsed: unknown = null;
       try {
-        j = JSON.parse(rawText);
+        parsed = JSON.parse(rawText);
       } catch {
-        throw new Error(`Timeout o risposta non valida dal server (${r.status}). Premi Riprova.`);
+        throw new Error(`Risposta non valida dal server (${r.status}). Premi Riprova.`);
       }
-      if (r.ok && j) {
-        setD(j);
+      if (r.ok && parsed && typeof parsed === "object") {
+        setD(parsed as Analysis);
       } else {
-        setErr(j?.error || `Errore server (${r.status})`);
+        const errObj = parsed as { error?: string };
+        setErr(errObj?.error || `Errore server (${r.status})`);
       }
     } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : "Errore di connessione. Riprova.");
+      if (e instanceof Error && e.name === "AbortError") {
+        setErr("Tempo massimo superato (35s). Premi Riprova per completare l'analisi.");
+      } else {
+        setErr(e instanceof Error ? e.message : "Errore di connessione. Riprova.");
+      }
     } finally {
+      clearTimeout(timer);
       setBusy(false);
     }
   };
