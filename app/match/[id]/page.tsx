@@ -483,75 +483,77 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         </div>
       </div>
 
-      <Card
-        title="Formazioni 26/27"
-        right={
-          <div className="flex items-center gap-1.5">
-            <div className="inline-flex rounded-lg bg-bg border border-line p-0.5 text-[11px] font-semibold">
-              <button
-                onClick={() => setLineupMode("pitch")}
-                className={`px-2 py-0.5 rounded-md transition ${
-                  lineupMode === "pitch" ? "bg-card text-white" : "text-zinc-400"
+      {lineups && (
+        <Card
+          title="Formazioni 26/27"
+          right={
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-lg bg-bg border border-line p-0.5 text-[11px] font-semibold">
+                <button
+                  onClick={() => setLineupMode("pitch")}
+                  className={`px-2 py-0.5 rounded-md transition ${
+                    lineupMode === "pitch" ? "bg-card text-white" : "text-zinc-400"
+                  }`}
+                >
+                  Campo
+                </button>
+                <button
+                  onClick={() => setLineupMode("list")}
+                  className={`px-2 py-0.5 rounded-md transition ${
+                    lineupMode === "list" ? "bg-card text-white" : "text-zinc-400"
+                  }`}
+                >
+                  Lista
+                </button>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
+                  lineups.ufficiali
+                    ? "bg-em/15 text-em border-em/50"
+                    : "bg-am/15 text-am border-am/50"
                 }`}
               >
-                Campo
-              </button>
-              <button
-                onClick={() => setLineupMode("list")}
-                className={`px-2 py-0.5 rounded-md transition ${
-                  lineupMode === "list" ? "bg-card text-white" : "text-zinc-400"
-                }`}
-              >
-                Lista
-              </button>
+                {lineups.ufficiali ? "UFFICIALI" : "PROBABILI"}
+              </span>
             </div>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
-                lineups.ufficiali
-                  ? "bg-em/15 text-em border-em/50"
-                  : "bg-am/15 text-am border-am/50"
-              }`}
-            >
-              {lineups.ufficiali ? "UFFICIALI" : "PROBABILI"}
-            </span>
-          </div>
-        }
-      >
-        {lineupMode === "pitch" ? (
-          <div>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-bg border border-line mb-3">
-              <button
-                onClick={() => setPitchSide("h")}
-                className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
-                  pitchSide === "h" ? "bg-em text-bg" : "text-zinc-400"
-                }`}
-              >
-                {f.h.name}
-              </button>
-              <button
-                onClick={() => setPitchSide("a")}
-                className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
-                  pitchSide === "a" ? "bg-am text-bg" : "text-zinc-400"
-                }`}
-              >
-                {f.a.name}
-              </button>
+          }
+        >
+          {lineupMode === "pitch" ? (
+            <div>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-bg border border-line mb-3">
+                <button
+                  onClick={() => setPitchSide("h")}
+                  className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
+                    pitchSide === "h" ? "bg-em text-bg" : "text-zinc-400"
+                  }`}
+                >
+                  {f.h.name}
+                </button>
+                <button
+                  onClick={() => setPitchSide("a")}
+                  className={`h-8 rounded-lg text-xs font-bold truncate px-2 transition ${
+                    pitchSide === "a" ? "bg-am text-bg" : "text-zinc-400"
+                  }`}
+                >
+                  {f.a.name}
+                </button>
+              </div>
+              {pitchSide === "h" ? (
+                <TacticalPitch team={f.h.name} lineup={lineups.h} accent="em" />
+              ) : (
+                <TacticalPitch team={f.a.name} lineup={lineups.a} accent="am" />
+              )}
             </div>
-            {pitchSide === "h" ? (
-              <TacticalPitch team={f.h.name} lineup={lineups.h} accent="em" />
-            ) : (
-              <TacticalPitch team={f.a.name} lineup={lineups.a} accent="am" />
-            )}
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-3 divide-x divide-line">
-            <LineupCol team={f.h.name} l={lineups.h} accent="em" />
-            <div className="pl-3">
-              <LineupCol team={f.a.name} l={lineups.a} accent="am" />
+          ) : (
+            <div className="grid grid-cols-2 gap-3 divide-x divide-line">
+              <LineupCol team={f.h.name} l={lineups.h} accent="em" />
+              <div className="pl-3">
+                <LineupCol team={f.a.name} l={lineups.a} accent="am" />
+              </div>
             </div>
-          </div>
-        )}
-      </Card>
+          )}
+        </Card>
+      )}
 
       <Card title="Indisponibili e Squalificati">
         <div className="grid grid-cols-2 gap-3 divide-x divide-line text-xs">
