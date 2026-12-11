@@ -2,7 +2,7 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import type { Analysis, OddsPair, PlayerXI, TS, TeamLineup } from "@/lib/types";
-import { isValueBet } from "@/lib/math";
+import { calculatePoisson, isValueBet, poissonOverProb } from "@/lib/math";
 
 const tone = (c: number) =>
   c >= 70
@@ -12,6 +12,14 @@ const tone = (c: number) =>
     : { t: "text-zinc-400", stroke: "#71717a", b: "border-line bg-bg/40", l: "Fiducia bassa" };
 
 const posIt = (p: string) => ({ G: "P", D: "D", M: "C", F: "A" }[p?.toUpperCase()] || p || "•");
+const posRank = (p: string) => ({ G: 0, P: 0, D: 1, M: 2, C: 2, F: 3, A: 3 }[p?.toUpperCase()] ?? 2);
+
+type SlipItem = {
+  key: string;
+  label: string;
+  snai: number | null;
+  eplay24: number | null;
+};
 
 function ConfidenceRing({ value, size = 76 }: { value: number; size?: number }) {
   const [anim, setAnim] = useState(0);
@@ -48,23 +56,32 @@ function ConfidenceRing({ value, size = 76 }: { value: number; size?: number }) 
   );
 }
 
-function OddsBadges({ quote, fiducia }: { quote?: OddsPair; fiducia?: number }) {
-  if (!quote || (quote.snai == null && quote.eplay24 == null)) return null;
-  const bestOdd = Math.max(quote.snai || 0, quote.eplay24 || 0);
+function OddsBadges({
+  quote,
+  fiducia,
+  showMissing = true,
+}: {
+  quote?: OddsPair;
+  fiducia?: number;
+  showMissing?: boolean;
+}) {
+  const snai = quote?.snai ?? null;
+  const eplay24 = quote?.eplay24 ?? null;
+  if (!showMissing && snai == null && eplay24 == null) return null;
+
+  const bestOdd = Math.max(snai || 0, eplay24 || 0);
   const value = fiducia != null && isValueBet(fiducia, bestOdd);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 mt-2">
-      {quote.snai != null && (
-        <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-700/80 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 num">
-          <span className="text-[10px] font-bold text-emerald-400">SNAI</span>@{quote.snai.toFixed(2)}
-        </span>
-      )}
-      {quote.eplay24 != null && (
-        <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-700/80 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 num">
-          <span className="text-[10px] font-bold text-amber-400">E-PLAY24</span>@{quote.eplay24.toFixed(2)}
-        </span>
-      )}
+      <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-700/80 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 num">
+        <span className="text-[10px] font-bold text-emerald-400">SNAI</span>
+        {snai != null ? `@${snai.toFixed(2)}` : <span className="text-zinc-500">N/D</span>}
+      </span>
+      <span className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-700/80 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 num">
+        <span className="text-[10px] font-bold text-amber-400">E-PLAY24</span>
+        {eplay24 != null ? `@${eplay24.toFixed(2)}` : <span className="text-zinc-500">N/D</span>}
+      </span>
       {value && (
         <span className="inline-flex items-center rounded-lg bg-em/20 border border-em/60 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-em">
           Valore
@@ -152,12 +169,12 @@ const Form = ({ s }: { s: TS }) => (
 );
 
 function buildPitchRows(l: TeamLineup): PlayerXI[][] {
-  const players = l.titolari || [];
-  if (!players.length) return [];
+  const raw = l.titolari || [];
+  if (!raw.length) return [];
 
-  const gkIdx = players.findIndex((p) => ["G", "P"].includes(p.pos?.toUpperCase()));
-  const gk = gkIdx >= 0 ? players[gkIdx] : players[0];
-  const outfield = players.filter((_, i) => i !== (gkIdx >= 0 ? gkIdx : 0));
+  const sorted = [...raw].sort((a, b) => posRank(a.pos) - posRank(b.pos));
+  const gk = sorted[0];
+  const outfield = sorted.slice(1);
 
   const nums = (l.modulo || "")
     .split("-")
@@ -174,9 +191,9 @@ function buildPitchRows(l: TeamLineup): PlayerXI[][] {
     return rows.reverse();
   }
 
-  const defs = outfield.filter((p) => p.pos?.toUpperCase() === "D");
-  const mids = outfield.filter((p) => !["D", "F", "A"].includes(p.pos?.toUpperCase()));
-  const atts = outfield.filter((p) => ["F", "A"].includes(p.pos?.toUpperCase()));
+  const defs = outfield.filter((p) => posRank(p.pos) === 1);
+  const mids = outfield.filter((p) => posRank(p.pos) === 2);
+  const atts = outfield.filter((p) => posRank(p.pos) === 3);
   return [atts, mids, defs, [gk]].filter((r) => r.length > 0);
 }
 
@@ -239,6 +256,7 @@ function TacticalPitch({ team, lineup, accent }: { team: string; lineup: TeamLin
 }
 
 function LineupCol({ team, l, accent }: { team: string; l: TeamLineup; accent: "em" | "am" }) {
+  const sorted = [...(l.titolari || [])].sort((a, b) => posRank(a.pos) - posRank(b.pos));
   return (
     <div className="min-w-0">
       <div className="font-semibold text-sm truncate">{team}</div>
@@ -255,7 +273,7 @@ function LineupCol({ team, l, accent }: { team: string; l: TeamLineup; accent: "
         {l.allenatore && <span className="text-xs text-zinc-400 truncate">{l.allenatore}</span>}
       </div>
       <ul className="space-y-1.5">
-        {(l.titolari || []).map((p, idx) => (
+        {sorted.map((p, idx) => (
           <li key={idx} className="flex items-center gap-1.5 text-xs">
             <span className="w-5 h-5 shrink-0 rounded bg-line text-zinc-300 font-bold flex items-center justify-center text-[10px]">
               {posIt(p.pos)}
@@ -303,6 +321,7 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
   const [busy, setBusy] = useState(false);
   const [lineupMode, setLineupMode] = useState<"pitch" | "list">("pitch");
   const [pitchSide, setPitchSide] = useState<"h" | "a">("h");
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
 
   const load = async (refresh = false) => {
     setBusy(true);
@@ -337,12 +356,65 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
 
   if (!d) return <MatchSkeleton back={back} />;
 
-  const { fixture: f, stats: s, ai, lineups, poisson } = d;
+  const { fixture: f, stats: s, ai, lineups, injuries } = d;
+  const poisson = calculatePoisson(s.h.gol, s.h.subiti, s.a.gol, s.a.subiti);
   const p = ai.pronostico_principale;
   const k = tone(p.fiducia);
   const st = ai.stima_tiri;
   const totTiri = st.totale_match ?? st.casa_totali + st.trasferta_totali;
   const totPorta = st.totale_porta ?? st.casa_porta + st.trasferta_porta;
+
+  const poissonShotsProb = st.linea_totali != null ? poissonOverProb(totTiri, st.linea_totali) : null;
+  const poissonCornerProb = poissonOverProb(ai.mercati_corner.stima, ai.mercati_corner.linea);
+
+  const hasInjuries = (injuries?.h?.length || 0) > 0 || (injuries?.a?.length || 0) > 0;
+
+  const slipOptions: SlipItem[] = [
+    {
+      key: "main",
+      label: `Esito: ${p.segno}`,
+      snai: p.quote?.snai ?? null,
+      eplay24: p.quote?.eplay24 ?? null,
+    },
+    {
+      key: "ou25",
+      label: `${ai.mercati_gol.over_under_2_5.scelta} 2.5 Gol`,
+      snai: ai.mercati_gol.over_under_2_5.quote?.snai ?? null,
+      eplay24: ai.mercati_gol.over_under_2_5.quote?.eplay24 ?? null,
+    },
+    {
+      key: "gg",
+      label: ai.mercati_gol.gol_nogol.scelta,
+      snai: ai.mercati_gol.gol_nogol.quote?.snai ?? null,
+      eplay24: ai.mercati_gol.gol_nogol.quote?.eplay24 ?? null,
+    },
+    {
+      key: "corner",
+      label: `Corner ${ai.mercati_corner.scelta} ${ai.mercati_corner.linea}`,
+      snai: ai.mercati_corner.quote?.snai ?? null,
+      eplay24: ai.mercati_corner.quote?.eplay24 ?? null,
+    },
+    ...(st.linea_totali != null && st.scelta_totali
+      ? [
+          {
+            key: "shots",
+            label: `Tiri ${st.scelta_totali} ${st.linea_totali}`,
+            snai: st.quote_totali?.snai ?? null,
+            eplay24: st.quote_totali?.eplay24 ?? null,
+          },
+        ]
+      : []),
+  ];
+
+  const toggleSlip = (key: string) => {
+    setSelectedKeys((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  };
+
+  const activeSlip = slipOptions.filter((o) => selectedKeys.includes(o.key));
+  const multSnai = activeSlip.reduce((acc, item) => (item.snai ? acc * item.snai : acc), 1);
+  const multEplay = activeSlip.reduce((acc, item) => (item.eplay24 ? acc * item.eplay24 : acc), 1);
+  const snaiCount = activeSlip.filter((x) => x.snai != null).length;
+  const eplayCount = activeSlip.filter((x) => x.eplay24 != null).length;
 
   return (
     <main className="max-w-xl mx-auto px-4 pb-16">
@@ -469,6 +541,41 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         </Card>
       )}
 
+      {hasInjuries && (
+        <Card title="Indisponibili e Squalificati">
+          <div className="grid grid-cols-2 gap-3 divide-x divide-line text-xs">
+            <div>
+              <div className="font-bold text-zinc-200 mb-1.5 truncate">{f.h.name}</div>
+              {injuries.h.length > 0 ? (
+                <ul className="space-y-1 text-zinc-400">
+                  {injuries.h.map((item, idx) => (
+                    <li key={idx} className="leading-snug">
+                      • {item}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-zinc-500">Nessun assente segnalato</p>
+              )}
+            </div>
+            <div className="pl-3">
+              <div className="font-bold text-zinc-200 mb-1.5 truncate">{f.a.name}</div>
+              {injuries.a.length > 0 ? (
+                <ul className="space-y-1 text-zinc-400">
+                  {injuries.a.map((item, idx) => (
+                    <li key={idx} className="leading-snug">
+                      • {item}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-zinc-500">Nessun assente segnalato</p>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+
       <Card title="Esito consigliato" cls={k.b}>
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -480,62 +587,70 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         </div>
       </Card>
 
-      {poisson && (
-        <Card
-          title="Modello matematico (Poisson)"
-          right={
-            <span className="num text-[11px] font-bold text-zinc-400">
-              xG {poisson.lambdaH} – {poisson.lambdaA}
-            </span>
-          }
-        >
-          <div className="grid grid-cols-3 gap-2 text-center mb-3">
-            {[
-              { label: "Segno 1", val: poisson.prob1 },
-              { label: "Segno X", val: poisson.probX },
-              { label: "Segno 2", val: poisson.prob2 },
-            ].map((item) => (
-              <div key={item.label} className="rounded-xl bg-bg/70 border border-line py-2.5 px-2">
-                <div className="text-[11px] text-zinc-400">{item.label}</div>
-                <div className="num text-lg font-extrabold text-zinc-100 mt-0.5">{item.val}%</div>
-              </div>
-            ))}
+      <Card
+        title="Modello matematico (Poisson)"
+        right={
+          <span className="num text-[11px] font-bold text-zinc-400">
+            xG {poisson.lambdaH} – {poisson.lambdaA}
+          </span>
+        }
+      >
+        <div className="grid grid-cols-3 gap-2 text-center mb-3">
+          {[
+            { label: "Segno 1", val: poisson.prob1 },
+            { label: "Segno X", val: poisson.probX },
+            { label: "Segno 2", val: poisson.prob2 },
+          ].map((item) => (
+            <div key={item.label} className="rounded-xl bg-bg/70 border border-line py-2.5 px-2">
+              <div className="text-[11px] text-zinc-400">{item.label}</div>
+              <div className="num text-lg font-extrabold text-zinc-100 mt-0.5">{item.val}%</div>
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-3 gap-2 text-center mb-3">
+          <div className="rounded-xl bg-bg/50 border border-line/70 py-2 px-1.5">
+            <div className="text-[10px] text-zinc-400">1X + Over 1.5</div>
+            <div className="num text-sm font-bold text-em mt-0.5">{poisson.combo1XOver15}%</div>
           </div>
-          <div className="flex items-center justify-between text-xs text-zinc-400 pt-2 border-t border-line">
-            <span>
-              Over 2.5: <b className="num text-zinc-200">{poisson.over25}%</b>
-            </span>
-            <span>
-              Gol: <b className="num text-zinc-200">{poisson.gol}%</b>
-            </span>
-            <span>
-              Top esatto:{" "}
-              <b className="num text-em">
-                {poisson.risultatiEsatti[0]?.risultato} ({poisson.risultatiEsatti[0]?.probabilita}%)
-              </b>
-            </span>
+          <div className="rounded-xl bg-bg/50 border border-line/70 py-2 px-1.5">
+            <div className="text-[10px] text-zinc-400">X2 + Over 1.5</div>
+            <div className="num text-sm font-bold text-am mt-0.5">{poisson.comboX2Over15}%</div>
           </div>
-        </Card>
-      )}
+          <div className="rounded-xl bg-bg/50 border border-line/70 py-2 px-1.5">
+            <div className="text-[10px] text-zinc-400">Gol + Over 2.5</div>
+            <div className="num text-sm font-bold text-zinc-200 mt-0.5">{poisson.comboGolOver25}%</div>
+          </div>
+        </div>
+        <div className="flex items-center justify-between text-xs text-zinc-400 pt-2 border-t border-line">
+          <span>
+            Over 2.5: <b className="num text-zinc-200">{poisson.over25}%</b>
+          </span>
+          <span>
+            Gol: <b className="num text-zinc-200">{poisson.gol}%</b>
+          </span>
+          <span>
+            Top esatto:{" "}
+            <b className="num text-em">
+              {poisson.risultatiEsatti[0]?.risultato} ({poisson.risultatiEsatti[0]?.probabilita}%)
+            </b>
+          </span>
+        </div>
+      </Card>
 
       <Card title="Mercati Gol">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="rounded-xl bg-bg/60 border border-line p-3">
-            <div className="flex items-center justify-between gap-2">
-              <Pick
-                v={`${ai.mercati_gol.over_under_2_5.scelta} 2.5`}
-                c={ai.mercati_gol.over_under_2_5.fiducia}
-              />
-            </div>
+            <Pick
+              v={`${ai.mercati_gol.over_under_2_5.scelta} 2.5`}
+              c={ai.mercati_gol.over_under_2_5.fiducia}
+            />
             <OddsBadges
               quote={ai.mercati_gol.over_under_2_5.quote}
               fiducia={ai.mercati_gol.over_under_2_5.fiducia}
             />
           </div>
           <div className="rounded-xl bg-bg/60 border border-line p-3">
-            <div className="flex items-center justify-between gap-2">
-              <Pick v={ai.mercati_gol.gol_nogol.scelta} c={ai.mercati_gol.gol_nogol.fiducia} />
-            </div>
+            <Pick v={ai.mercati_gol.gol_nogol.scelta} c={ai.mercati_gol.gol_nogol.fiducia} />
             <OddsBadges quote={ai.mercati_gol.gol_nogol.quote} fiducia={ai.mercati_gol.gol_nogol.fiducia} />
           </div>
         </div>
@@ -556,7 +671,14 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         </div>
       </Card>
 
-      <Card title="Tiri totali e tiri in porta">
+      <Card
+        title="Tiri totali e tiri in porta"
+        right={
+          poissonShotsProb != null && (
+            <span className="num text-[11px] text-zinc-400">Poisson Over: {poissonShotsProb}%</span>
+          )
+        }
+      >
         <Bar label="Tiri totali stimati" h={st.casa_totali} a={st.trasferta_totali} />
         <div className="flex items-start justify-between gap-2 mb-5 pb-4 border-b border-line">
           <div>
@@ -628,7 +750,10 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
         </Card>
       )}
 
-      <Card title="Calci d’angolo">
+      <Card
+        title="Calci d’angolo"
+        right={<span className="num text-[11px] text-zinc-400">Poisson Over: {poissonCornerProb}%</span>}
+      >
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="num text-3xl font-bold">{ai.mercati_corner.stima}</div>
@@ -641,6 +766,53 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
             </div>
           </div>
         </div>
+      </Card>
+
+      <Card title="Confronto Multipla SNAI vs E-Play24">
+        <p className="text-xs text-zinc-400 mb-3">
+          Seleziona due o più mercati di questa gara per calcolare subito il moltiplicatore totale:
+        </p>
+        <div className="flex flex-wrap gap-2 mb-3">
+          {slipOptions.map((opt) => {
+            const active = selectedKeys.includes(opt.key);
+            return (
+              <button
+                key={opt.key}
+                onClick={() => toggleSlip(opt.key)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                  active
+                    ? "bg-em/20 text-em border-em"
+                    : "bg-bg/60 text-zinc-300 border-line hover:border-zinc-500"
+                }`}
+              >
+                {active ? "✓ " : "+ "}
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+        {activeSlip.length > 0 && (
+          <div className="grid grid-cols-2 gap-2 pt-3 border-t border-line text-center">
+            <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-2.5">
+              <div className="text-[10px] font-bold text-emerald-400 uppercase">Quota Totale SNAI</div>
+              <div className="num text-xl font-extrabold text-white mt-0.5">
+                {snaiCount > 0 ? `@${multSnai.toFixed(2)}` : "N/D"}
+              </div>
+              <div className="text-[10px] text-zinc-500">
+                {snaiCount}/{activeSlip.length} quotati
+              </div>
+            </div>
+            <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-2.5">
+              <div className="text-[10px] font-bold text-amber-400 uppercase">Quota Totale E-Play24</div>
+              <div className="num text-xl font-extrabold text-white mt-0.5">
+                {eplayCount > 0 ? `@${multEplay.toFixed(2)}` : "N/D"}
+              </div>
+              <div className="text-[10px] text-zinc-500">
+                {eplayCount}/{activeSlip.length} quotati
+              </div>
+            </div>
+          </div>
+        )}
       </Card>
 
       <Card title="Rendimento recente (ultime gare)">
