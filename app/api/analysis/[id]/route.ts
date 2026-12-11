@@ -48,6 +48,20 @@ function extractJson(text: string): JsonObj {
   return asObj(JSON.parse(cleaned.slice(start, end + 1)));
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -94,11 +108,7 @@ async function fetchApiFootball(path: string): Promise<unknown[] | null> {
       };
 
   try {
-    const res = await fetch(`${baseUrl}${path}`, {
-      headers,
-      cache: "no-store",
-      signal: AbortSignal.timeout(6000),
-    });
+    const res = await fetchWithTimeout(`${baseUrl}${path}`, { headers, cache: "no-store" }, 6000);
     if (!res.ok) return null;
     const json = asObj(await res.json());
     return Array.isArray(json.response) && json.response.length > 0 ? json.response : null;
@@ -135,11 +145,11 @@ async function findFixtureFallback(
   }
 
   try {
-    const res = await fetch(`${req.nextUrl.origin}/api/fixtures`, {
-      headers: { cookie: req.headers.get("cookie") || "" },
-      cache: "no-store",
-      signal: AbortSignal.timeout(6000),
-    });
+    const res = await fetchWithTimeout(
+      `${req.nextUrl.origin}/api/fixtures`,
+      { headers: { cookie: req.headers.get("cookie") || "" }, cache: "no-store" },
+      6000
+    );
     if (res.ok) {
       const json = asObj(await res.json());
       for (const dayRaw of asArr(json.days)) {
@@ -233,9 +243,10 @@ function buildRecentStatsFromApi(fixtures: unknown[] | null, teamId: number) {
 async function discoverFlashModels(apiKey: string): Promise<string[]> {
   const fallback = ["gemini-2.5-flash", "gemini-2.0-flash"];
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { cache: "no-store", signal: AbortSignal.timeout(5000) }
+      { cache: "no-store" },
+      5000
     );
     if (!res.ok) return fallback;
     const json = asObj(await res.json());
@@ -283,7 +294,7 @@ async function runSingleFastSearch(
         generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
           method: "POST",
@@ -293,8 +304,8 @@ async function runSingleFastSearch(
             tools: [{ google_search: {} }],
             generationConfig,
           }),
-          signal: AbortSignal.timeout(22000),
-        }
+        },
+        22000
       );
 
       if (!res.ok) {
@@ -675,21 +686,4 @@ Restituisci SOLO un JSON valido senza markdown, compilando tutti i campi con val
       },
     };
 
-    if (sb) {
-      try {
-        await sb.from("analyses").upsert({
-          fixture_id: fixtureId,
-          data: analysis,
-          updated_at: new Date().toISOString(),
-        });
-      } catch {
-        // Ignora differenze schema tabella cache
-      }
-    }
-
-    return NextResponse.json(analysis);
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Errore durante l'analisi.";
-    return NextResponse.json({ error: msg }, { status: 500 });
-  }
-}
+    if
