@@ -62,8 +62,7 @@ async function fetchApiFootball(path: string): Promise<unknown[] | null> {
     const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(6000) });
     if (!res.ok) return null;
     const json = asObj(await res.json());
-    const errs = asObj(json.errors);
-    if (Object.keys(errs).length > 0) {
+    if (Object.keys(asObj(json.errors)).length > 0) {
       apiLimitReached = true;
       return null;
     }
@@ -171,8 +170,8 @@ function parseSquad(raw: unknown[] | null): PlayerXI[] {
 }
 
 async function discoverModels(apiKey: string): Promise<string[]> {
-  const fallback = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash"];
-  const bad = ["tts", "audio", "image", "vision", "embedding", "aqa", "robotics", "computer", "veo", "lyria", "imagen"];
+  const fallback = ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash"];
+  const bad = ["tts", "audio", "image", "vision", "embedding", "aqa", "robotics", "computer", "veo", "lyria", "imagen", "gemma"];
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
       cache: "no-store",
@@ -184,7 +183,7 @@ async function discoverModels(apiKey: string): Promise<string[]> {
       .filter((m) => {
         const methods = asArr(m.supportedGenerationMethods).map(String);
         const name = String(m.name || "").toLowerCase();
-        return methods.includes("generateContent") && name.includes("gemini") && !bad.some((b) => name.includes(b));
+        return methods.includes("generateContent") && name.includes("flash") && !bad.some((b) => name.includes(b));
       })
       .map((m) => String(m.name || "").replace(/^models\//, ""));
 
@@ -193,11 +192,10 @@ async function discoverModels(apiKey: string): Promise<string[]> {
     list.sort((a, b) => {
       const score = (s: string) => {
         let pts = 0;
-        if (s.includes("flash")) pts += 50;
-        if (!s.includes("lite")) pts += 20;
-        if (s.includes("3.8")) pts += 15;
-        else if (s.includes("3.5")) pts += 12;
-        else if (s.includes("3")) pts += 10;
+        if (!s.includes("lite")) pts += 10;
+        if (s.includes("3.8")) pts += 25;
+        else if (s.includes("3.5")) pts += 20;
+        else if (s.includes("3")) pts += 15;
         return pts;
       };
       return score(b) - score(a);
@@ -209,38 +207,38 @@ async function discoverModels(apiKey: string): Promise<string[]> {
   }
 }
 
-async function callGemini(apiKey: string, model: string, prompt: string, withSearch: boolean): Promise<JsonObj> {
-  const cfg: Record<string, unknown> = { temperature: 0.1 };
-  if (!withSearch) cfg.responseMimeType = "application/json";
-  const body: Record<string, unknown> = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: cfg,
-  };
-  if (withSearch) body.tools = [{ google_search: {} }];
-
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(22000),
-  });
-  if (!res.ok) throw new Error(`${model} (${res.status})`);
-  const data = asObj(await res.json());
-  const parts = asArr(asObj(asObj(asArr(data.candidates)[0]).content).parts);
-  const txt = parts.map(asObj).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
-  if (!txt) throw new Error(`${model}: vuoto`);
-  return extractJson(txt);
-}
-
 async function runLiveSearch(apiKey: string, models: string[], prompt: string): Promise<JsonObj> {
   const errs: string[] = [];
-  for (const m of models.slice(0, 4)) {
-    try { return await callGemini(apiKey, m, prompt, true); } catch (e: unknown) { errs.push(e instanceof Error ? e.message : String(e)); }
+  // SOLO con Google Search attivo: mai offline per evitare rose 2023/2024
+  for (const model of models.slice(0, 5)) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.1 },
+        }),
+        signal: AbortSignal.timeout(22000),
+      });
+      if (!res.ok) {
+        errs.push(`${model} (${res.status})`);
+        continue;
+      }
+      const data = asObj(await res.json());
+      const parts = asArr(asObj(asObj(asArr(data.candidates)[0]).content).parts);
+      const txt = parts.map(asObj).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
+      if (!txt) {
+        errs.push(`${model}: vuoto`);
+        continue;
+      }
+      return extractJson(txt);
+    } catch (e: unknown) {
+      errs.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
-  for (const m of models.slice(0, 3)) {
-    try { return await callGemini(apiKey, m, prompt, false); } catch (e: unknown) { errs.push(e instanceof Error ? e.message : String(e)); }
-  }
-  throw new Error(`Ricerca live non disponibile: ${errs.join(" | ")}`);
+  throw new Error(`Ricerca web Google momentaneamente satura (${errs.join(" | ")}). Riprova tra 15 secondi.`);
 }
 
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -318,7 +316,7 @@ ${squadH.length ? `Rosa API ${fixture.h.name}: ${squadH.map((p) => p.nome).join(
 ${squadA.length ? `Rosa API ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
 ${Object.keys(mktOdds.mw).length ? `Quote live API: 1X2=${JSON.stringify(mktOdds.mw)}, O/U2.5=${JSON.stringify(mktOdds.ou25)}, GG=${JSON.stringify(mktOdds.gg)}.` : ""}
 
-REGOLA FONDAMENTALE: Verifica dai risultati web di oggi che ogni singolo titolare e tiratore giochi davvero in ${fixture.h.name} o ${fixture.a.name} a dicembre 2026 (scarta giocatori ceduti nelle estati 2024, 2025 o 2026) e usa le quote reali di oggi.
+VIETATO usare rose del 2023/2024 o 2024/2025. Inserisci SOLO allenatore e titolari effettivi di dicembre 2026 e quote reali di oggi.
 Restituisci SOLO JSON valido senza markdown:
 {
   "stats": {
