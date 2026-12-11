@@ -29,8 +29,8 @@ export type Analysis = {
   fixture: Fx;
   stats: { h: TS; a: TS };
   injuries: { h: string[]; a: string[] };
-  lineups: { ufficiali: boolean; h: TeamLineup; a: TeamLineup };
-  poisson: PoissonResult;
+  lineups?: { ufficiali: boolean; h: TeamLineup; a: TeamLineup };
+  poisson?: PoissonResult;
   ai: {
     pronostico_principale: { segno: string; fiducia: number; quote: OddsPair };
     mercati_gol: {
