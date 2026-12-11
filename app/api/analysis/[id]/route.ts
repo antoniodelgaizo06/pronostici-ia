@@ -71,9 +71,31 @@ function getSupabase() {
   return createClient(url, key);
 }
 
+function detectApiSportsKey(): { directKey?: string; rapidKey?: string } {
+  const explicitDirect =
+    process.env.API_FOOTBALL_KEY ||
+    process.env.APISPORTS_KEY ||
+    process.env.API_SPORTS_KEY ||
+    process.env.FOOTBALL_API_KEY ||
+    process.env.X_APISPORTS_KEY;
+
+  if (explicitDirect) return { directKey: explicitDirect };
+  if (process.env.RAPIDAPI_KEY) return { rapidKey: process.env.RAPIDAPI_KEY };
+
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!v) continue;
+    const up = k.toUpperCase();
+    if (up.includes("HOST") || up.includes("URL")) continue;
+    if (up.includes("RAPIDAPI")) return { rapidKey: v };
+    if (up.includes("APISPORTS") || (up.includes("FOOTBALL") && up.includes("KEY"))) {
+      return { directKey: v };
+    }
+  }
+  return {};
+}
+
 async function fetchApiFootball(path: string): Promise<unknown[] | null> {
-  const directKey = process.env.API_FOOTBALL_KEY || process.env.FOOTBALL_API_KEY;
-  const rapidKey = process.env.RAPIDAPI_KEY;
+  const { directKey, rapidKey } = detectApiSportsKey();
   if (!directKey && !rapidKey) return null;
 
   const baseUrl = directKey
@@ -91,10 +113,63 @@ async function fetchApiFootball(path: string): Promise<unknown[] | null> {
     const res = await fetch(`${baseUrl}${path}`, { headers, cache: "no-store" });
     if (!res.ok) return null;
     const json = asObj(await res.json());
-    return Array.isArray(json.response) ? json.response : null;
+    return Array.isArray(json.response) && json.response.length > 0 ? json.response : null;
   } catch {
     return null;
   }
+}
+
+async function findFixtureFallback(
+  sb: ReturnType<typeof getSupabase>,
+  req: NextRequest,
+  fixtureId: number
+): Promise<Fx | null> {
+  // 1. Cerca nella cache palinsesto su Supabase
+  if (sb) {
+    for (const table of ["days", "fixtures", "schedule"]) {
+      try {
+        const { data } = await sb.from(table).select("*");
+        if (Array.isArray(data)) {
+          for (const row of data) {
+            const r = asObj(row);
+            const list = Array.isArray(r.fixtures) ? r.fixtures : [r];
+            for (const item of list) {
+              const f = asObj(item);
+              if (Number(f.id) === fixtureId && f.h && f.a) {
+                return f as unknown as Fx;
+              }
+            }
+          }
+        }
+      } catch {
+        // Prova tabella successiva
+      }
+    }
+  }
+
+  // 2. Recupera direttamente dall'endpoint /api/fixtures della Home
+  try {
+    const res = await fetch(`${req.nextUrl.origin}/api/fixtures`, {
+      headers: { cookie: req.headers.get("cookie") || "" },
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const json = asObj(await res.json());
+      for (const dayRaw of asArr(json.days)) {
+        const day = asObj(dayRaw);
+        for (const fxRaw of asArr(day.fixtures)) {
+          const f = asObj(fxRaw);
+          if (Number(f.id) === fixtureId && f.h && f.a) {
+            return f as unknown as Fx;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignora
+  }
+
+  return null;
 }
 
 function parseSnaiOddsFromApi(oddsResponse: unknown[] | null) {
@@ -262,52 +337,58 @@ export async function GET(
       }
     }
 
+    let fixture: Fx | null = null;
     const fxRaw = await fetchApiFootball(`/fixtures?id=${fixtureId}`);
-    if (!fxRaw || !fxRaw.length) {
+
+    if (fxRaw && fxRaw.length > 0) {
+      const item = asObj(fxRaw[0]);
+      const fxInfo = asObj(item.fixture);
+      const fxStatus = asObj(fxInfo.status);
+      const lgInfo = asObj(item.league);
+      const teamsInfo = asObj(item.teams);
+      const homeInfo = asObj(teamsInfo.home);
+      const awayInfo = asObj(teamsInfo.away);
+      const goalsInfo = asObj(item.goals);
+
+      fixture = {
+        id: Number(fxInfo.id) || fixtureId,
+        date: String(fxInfo.date || new Date().toISOString()),
+        st: String(fxStatus.short || "NS"),
+        lg: {
+          id: Number(lgInfo.id) || 0,
+          name: String(lgInfo.name || "Campionato"),
+          logo: String(lgInfo.logo || ""),
+          season: Number(lgInfo.season) || 2026,
+        },
+        h: {
+          id: Number(homeInfo.id) || 0,
+          name: String(homeInfo.name || "Casa"),
+          logo: String(homeInfo.logo || ""),
+          g: toNum(goalsInfo.home),
+        },
+        a: {
+          id: Number(awayInfo.id) || 0,
+          name: String(awayInfo.name || "Trasferta"),
+          logo: String(awayInfo.logo || ""),
+          g: toNum(goalsInfo.away),
+        },
+        ready: true,
+      };
+    } else {
+      fixture = await findFixtureFallback(sb, req, fixtureId);
+    }
+
+    if (!fixture) {
       return NextResponse.json(
-        { error: "Partita non trovata su API-Football. Verifica API_FOOTBALL_KEY." },
+        { error: "Partita non trovata nel palinsesto. Torna alla Home e premi Aggiorna lista." },
         { status: 404 }
       );
     }
 
-    const item = asObj(fxRaw[0]);
-    const fxInfo = asObj(item.fixture);
-    const fxStatus = asObj(fxInfo.status);
-    const lgInfo = asObj(item.league);
-    const teamsInfo = asObj(item.teams);
-    const homeInfo = asObj(teamsInfo.home);
-    const awayInfo = asObj(teamsInfo.away);
-    const goalsInfo = asObj(item.goals);
-
-    const fixture: Fx = {
-      id: Number(fxInfo.id) || fixtureId,
-      date: String(fxInfo.date || new Date().toISOString()),
-      st: String(fxStatus.short || "NS"),
-      lg: {
-        id: Number(lgInfo.id) || 0,
-        name: String(lgInfo.name || "Campionato"),
-        logo: String(lgInfo.logo || ""),
-        season: Number(lgInfo.season) || 2026,
-      },
-      h: {
-        id: Number(homeInfo.id) || 0,
-        name: String(homeInfo.name || "Casa"),
-        logo: String(homeInfo.logo || ""),
-        g: toNum(goalsInfo.home),
-      },
-      a: {
-        id: Number(awayInfo.id) || 0,
-        name: String(awayInfo.name || "Trasferta"),
-        logo: String(awayInfo.logo || ""),
-        g: toNum(goalsInfo.away),
-      },
-      ready: true,
-    };
-
     const [lineupsRaw, homeLastRaw, awayLastRaw, oddsRaw] = await Promise.all([
       fetchApiFootball(`/fixtures/lineups?fixture=${fixtureId}`),
-      fetchApiFootball(`/fixtures?team=${fixture.h.id}&last=5`),
-      fetchApiFootball(`/fixtures?team=${fixture.a.id}&last=5`),
+      fixture.h.id ? fetchApiFootball(`/fixtures?team=${fixture.h.id}&last=5`) : Promise.resolve(null),
+      fixture.a.id ? fetchApiFootball(`/fixtures?team=${fixture.a.id}&last=5`) : Promise.resolve(null),
       fetchApiFootball(`/odds?fixture=${fixtureId}`),
     ]);
 
@@ -361,9 +442,9 @@ export async function GET(
         };
       };
       const homeEntry =
-        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture.h.id) || lineupsRaw[0];
+        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture!.h.id) || lineupsRaw[0];
       const awayEntry =
-        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture.a.id) || lineupsRaw[1];
+        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture!.a.id) || lineupsRaw[1];
       officialLineups = {
         ufficiali: true,
         h: mapOfficial(homeEntry),
@@ -381,8 +462,8 @@ export async function GET(
 Analizza la partita **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}), programmata per **${matchDateIt}**.
 
 REGOLE OBBLIGATORIE (STAGIONE 2026/2027):
-1. USA OBBLIGATORIAMENTE Google Search per verificare le rose aggiornate alla **stagione 2026/2027**, i trasferimenti estivi/invernali reali, gli infortunati, gli squalificati e le probabili/ufficiali formazioni di questa giornata. Non usare mai rose delle stagioni passate.
-2. PARTI DAL MODELLO MATEMATICO DI POISSON GIÀ CALCOLATO:
+1. USA OBBLIGATORIAMENTE Google Search per verificare le rose aggiornate alla **stagione 2026/2027**, i trasferimenti estivi/invernali reali, gli infortunati, gli squalificati, le medie gol/tiri reali delle ultime 5 partite e le probabili/ufficiali formazioni di questa giornata. Non usare mai rose delle stagioni passate.
+2. PARTI DAL MODELLO MATEMATICO DI POISSON:
    - Gol attesi (xG Poisson): ${fixture.h.name} ${poisson.lambdaH} vs ${fixture.a.name} ${poisson.lambdaA}
    - Probabilità 1X2: 1 = ${poisson.prob1}%, X = ${poisson.probX}%, 2 = ${poisson.prob2}%
    - Doppia Chance: 1X = ${poisson.prob1X}%, X2 = ${poisson.probX2}%, 12 = ${poisson.prob12}%
