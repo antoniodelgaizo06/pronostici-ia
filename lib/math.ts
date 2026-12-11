@@ -33,11 +33,11 @@ export function calculatePoisson(
   awayAttack: number,
   awayDefense: number
 ): PoissonResult {
-  const rawH = (((homeAttack || 1.35) + (awayDefense || 1.25)) / 2) * 1.08;
-  const rawA = (((awayAttack || 1.15) + (homeDefense || 1.25)) / 2) * 0.94;
+  const rawH = ((homeAttack + awayDefense) / 2) * 1.06;
+  const rawA = ((awayAttack + homeDefense) / 2) * 0.94;
 
-  const lambdaH = Math.round(clamp(rawH, 0.3, 4.2) * 100) / 100;
-  const lambdaA = Math.round(clamp(rawA, 0.25, 4.0) * 100) / 100;
+  const lambdaH = Math.round(clamp(rawH, 0.25, 4.5) * 100) / 100;
+  const lambdaA = Math.round(clamp(rawA, 0.2, 4.2) * 100) / 100;
 
   const maxGoals = 8;
   let p1 = 0,
@@ -119,7 +119,7 @@ export function poissonOverProb(expectedTotal: number, line: number): number {
   return clamp(pct(1 - underProb), 5, 95);
 }
 
-export function isValueBet(modelProbPercent: number, bookmakerOdd?: number | null): boolean {
+export function isValueBet(modelProbPercent: number, bookmakerOdd: number): boolean {
   if (!bookmakerOdd || bookmakerOdd <= 1.05 || modelProbPercent <= 0) return false;
   const impliedProb = (1 / bookmakerOdd) * 100;
   return modelProbPercent - impliedProb >= 5;
