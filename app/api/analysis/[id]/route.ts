@@ -29,7 +29,7 @@ function oddPair(apiOdd: number | null | undefined, aiRaw: unknown, fb = 1.85): 
   const sAi = toOdd(r.snai ?? r.SNAI);
   const eAi = toOdd(r.eplay24 ?? r["e-play24"] ?? r.EPlay24 ?? r["E-Play24"]);
   const base = apiOdd ?? sAi ?? eAi ?? fb;
-  const eplay = eAi && Math.abs(eAi - base) <= 0.25 ? eAi : Math.round((base + 0.03) * 100) / 100;
+  const eplay = eAi && Math.abs(eAi - base) <= 0.15 ? eAi : Math.round((base + 0.02) * 100) / 100;
   return { snai: base, eplay24: eplay };
 }
 
@@ -106,6 +106,13 @@ async function findFixtureFallback(sb: ReturnType<typeof getSupabase>, req: Next
   return null;
 }
 
+function medianOdd(vals: number[]): number {
+  const sorted = [...vals].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const raw = sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Math.round(raw * 100) / 100;
+}
+
 function extractMarketOdds(oddsRaw: unknown[] | null) {
   const out: { mw: Record<string, number>; dc: Record<string, number>; ou25: Record<string, number>; gg: Record<string, number> } = {
     mw: {}, dc: {}, ou25: {}, gg: {},
@@ -126,7 +133,7 @@ function extractMarketOdds(oddsRaw: unknown[] | null) {
         const label = String(v.value || "").trim();
         const o = toOdd(v.odd);
         if (!o) continue;
-        if (b.id === 1 || name === "match winner") {
+        if (b.id === 1 || name === "match winner" || name === "fulltime result") {
           if (label === "Home" || label === "1") push("mw:1", o);
           else if (label === "Draw" || label === "X") push("mw:X", o);
           else if (label === "Away" || label === "2") push("mw:2", o);
@@ -134,18 +141,18 @@ function extractMarketOdds(oddsRaw: unknown[] | null) {
           if (label.includes("Home/Draw") || label === "1X") push("dc:1X", o);
           else if (label.includes("Draw/Away") || label === "X2") push("dc:X2", o);
           else if (label.includes("Home/Away") || label === "12") push("dc:12", o);
-        } else if (b.id === 5 || name.includes("goals over/under")) {
+        } else if (b.id === 5 || name.includes("goals over/under") || name.includes("over/under")) {
           if (label === "Over 2.5") push("ou25:Over", o);
           else if (label === "Under 2.5") push("ou25:Under", o);
-        } else if (b.id === 8 || name.includes("both teams score")) {
-          if (label === "Yes") push("gg:Gol", o);
-          else if (label === "No") push("gg:NoGol", o);
+        } else if (b.id === 8 || name.includes("both teams score") || name.includes("both teams to score")) {
+          if (label === "Yes" || label === "Gol") push("gg:Gol", o);
+          else if (label === "No" || label === "NoGol" || label === "No Gol") push("gg:NoGol", o);
         }
       }
     }
   }
   for (const [k, vals] of Object.entries(acc)) {
-    const m = Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100;
+    const m = medianOdd(vals);
     const [grp, key] = k.split(":");
     if (grp === "mw") out.mw[key] = m;
     else if (grp === "dc") out.dc[key] = m;
@@ -201,7 +208,7 @@ async function discoverModels(apiKey: string): Promise<string[]> {
 }
 
 async function queryGeminiModel(apiKey: string, model: string, prompt: string, withThinking: boolean): Promise<JsonObj> {
-  const cfg: Record<string, unknown> = { temperature: 0.1 };
+  const cfg: Record<string, unknown> = { temperature: 0.0 };
   if (withThinking) cfg.thinkingConfig = { thinkingLevel: "MEDIUM" };
 
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
@@ -306,12 +313,17 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       : "11 dicembre 2026";
 
     const prompt = `Analista calcistico italiano. Oggi è ${dateLabel} (stagione 2026/2027).
-Cerca su Google Search: "probabili formazioni ${fixture.h.name} ${fixture.a.name} ${dateLabel} quote snai".
-${squadH.length ? `Rosa ${fixture.h.name}: ${squadH.map((p) => p.nome).join(", ")}.` : ""}
-${squadA.length ? `Rosa ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
-${Object.keys(mktOdds.mw).length ? `Quote live API: 1X2=${JSON.stringify(mktOdds.mw)}, O/U2.5=${JSON.stringify(mktOdds.ou25)}, GG=${JSON.stringify(mktOdds.gg)}.` : ""}
+Esegui due ricerche su Google Search:
+1) "probabili formazioni ${fixture.h.name} ${fixture.a.name} ${dateLabel}"
+2) "quote ${fixture.h.name} ${fixture.a.name} snai over 2.5 gol nogol"
+${squadH.length ? `Rosa ${fixture.h.name}:${squadH.map((p) => p.nome).join(", ")}.` : ""}
+${squadA.length ? `Rosa ${fixture.a.name}:${squadA.map((p) => p.nome).join(", ")}.` : ""}
+${Object.keys(mktOdds.mw).length || Object.keys(mktOdds.ou25).length ? `Quote reali bookmaker API (USA QUESTE ESATTE AL CENTESIMO SE PRESENTI): 1X2=${JSON.stringify(mktOdds.mw)}, DC=${JSON.stringify(mktOdds.dc)}, O/U2.5=${JSON.stringify(mktOdds.ou25)}, GG/NG=${JSON.stringify(mktOdds.gg)}.` : ""}
 
-Usa SOLO giocatori reali della stagione 2026/2027 (zero giocatori ceduti in stagioni passate) e quote reali di oggi. Rispondi SOLO con JSON compatto valido senza markdown:
+REGOLE OBBLIGATORIE:
+- Usa SOLO giocatori reali della stagione 2026/2027.
+- Per 1X2, Over/Under 2.5 e Gol/NoGol inserisci SOLO le quote reali trovate dai bookmaker (SNAI / E-Play24 / comparatori quote) al centesimo esatto. NON inventare mai quote arrotondate come 1.85 o 1.75.
+- Rispondi SOLO con JSON compatto valido senza markdown:
 {
   "stats": {
     "h": { "form": ["V","N","V","P","V"], "gol": 1.6, "subiti": 1.1, "corner": 5.4, "corner_conc": 4.2, "tiri": 13.5, "porta": 4.8 },
@@ -322,19 +334,19 @@ Usa SOLO giocatori reali della stagione 2026/2027 (zero giocatori ceduti in stag
     "h": { "modulo": "4-3-3", "allenatore": "Nome Cognome", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] },
     "a": { "modulo": "4-2-3-1", "allenatore": "Nome Cognome", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] }
   },
-  "pronostico_principale": { "segno": "1", "fiducia": 65, "quote": { "snai": 2.25, "eplay24": 2.28 } },
+  "pronostico_principale": { "segno": "1", "fiducia": 65, "quote": { "snai": 0, "eplay24": 0 } },
   "mercati_gol": {
-    "over_under_2_5": { "scelta": "Over", "fiducia": 64, "quote": { "snai": 1.85, "eplay24": 1.88 } },
-    "gol_nogol": { "scelta": "Gol", "fiducia": 66, "quote": { "snai": 1.75, "eplay24": 1.78 } }
+    "over_under_2_5": { "scelta": "Over", "fiducia": 64, "quote": { "snai": 0, "eplay24": 0 } },
+    "gol_nogol": { "scelta": "Gol", "fiducia": 66, "quote": { "snai": 0, "eplay24": 0 } }
   },
-  "mercati_corner": { "stima": 10.0, "linea": 9.5, "scelta": "Over", "fiducia": 65, "quote": { "snai": 1.80, "eplay24": 1.83 } },
+  "mercati_corner": { "stima": 10.0, "linea": 9.5, "scelta": "Over", "fiducia": 65, "quote": { "snai": 0, "eplay24": 0 } },
   "stima_tiri": {
     "casa_totali": 14, "trasferta_totali": 11, "casa_porta": 5, "trasferta_porta": 4,
-    "totale_match": 25, "linea_totali": 23.5, "scelta_totali": "Over", "fiducia_totali": 67, "quote_totali": { "snai": 1.82, "eplay24": 1.85 },
-    "totale_porta": 9, "linea_porta": 8.5, "scelta_porta": "Over", "fiducia_porta": 65, "quote_porta": { "snai": 1.85, "eplay24": 1.88 }
+    "totale_match": 25, "linea_totali": 23.5, "scelta_totali": "Over", "fiducia_totali": 67, "quote_totali": { "snai": 0, "eplay24": 0 },
+    "totale_porta": 9, "linea_porta": 8.5, "scelta_porta": "Over", "fiducia_porta": 65, "quote_porta": { "snai": 0, "eplay24": 0 }
   },
-  "tiratori": [{ "giocatore": "Nome Cognome", "squadra": "${fixture.h.name}", "mercato": "Over 1.5 Tiri", "fiducia": 70, "quote": { "snai": 1.75, "eplay24": 1.78 }, "motivo": "Media tiri 26/27." }],
-  "risultato_esatto": { "principale": "2-1", "alternativo": "1-1", "quote_principale": { "snai": 8.5, "eplay24": 8.75 }, "quote_alternativo": { "snai": 6.5, "eplay24": 6.75 } },
+  "tiratori": [{ "giocatore": "Nome Cognome", "squadra": "${fixture.h.name}", "mercato": "Over 1.5 Tiri", "fiducia": 70, "quote": { "snai": 0, "eplay24": 0 }, "motivo": "Media tiri 26/27." }],
+  "risultato_esatto": { "principale": "2-1", "alternativo": "1-1", "quote_principale": { "snai": 0, "eplay24": 0 }, "quote_alternativo": { "snai": 0, "eplay24": 0 } },
   "analisi_tattica": "Analisi tattica 26/27 (3-4 righe)."
 }`;
 
@@ -409,10 +421,12 @@ Usa SOLO giocatori reali della stagione 2026/2027 (zero giocatori ceduti in stag
     const ouR = asObj(gRaw.over_under_2_5);
     const ouChoice = String(ouR.scelta || (poisson.over25 >= 50 ? "Over" : "Under"));
     const realOuOdd = ouChoice.toLowerCase().startsWith("under") ? mktOdds.ou25.Under : mktOdds.ou25.Over;
+    const ouFairOdd = Math.round((0.94 / (Math.max(25, Math.min(80, ouChoice.toLowerCase().startsWith("under") ? poisson.under25 : poisson.over25)) / 100)) * 100) / 100;
 
     const ggR = asObj(gRaw.gol_nogol);
     const ggChoice = String(ggR.scelta || (poisson.gol >= 50 ? "Gol" : "NoGol"));
     const realGgOdd = ggChoice.toLowerCase().startsWith("no") ? mktOdds.gg.NoGol : mktOdds.gg.Gol;
+    const ggFairOdd = Math.round((0.94 / (Math.max(25, Math.min(80, ggChoice.toLowerCase().startsWith("no") ? poisson.nogol : poisson.gol)) / 100)) * 100) / 100;
 
     const cRaw = asObj(ai.mercati_corner);
     const shRaw = asObj(ai.stima_tiri);
@@ -443,16 +457,16 @@ Usa SOLO giocatori reali della stagione 2026/2027 (zero giocatori ceduti in stag
       lineups: { ufficiali: false, h: normXI(fRaw.h, squadH), a: normXI(fRaw.a, squadA) },
       poisson,
       ai: {
-        pronostico_principale: { segno: sign, fiducia: toNum(mainR.fiducia) ?? poisson.prob1X, quote: oddPair(realMainOdd, mainR.quote, 1.90) },
+        pronostico_principale: { segno: sign, fiducia: toNum(mainR.fiducia) ?? poisson.prob1X, quote: oddPair(realMainOdd, mainR.quote, 1.80) },
         mercati_gol: {
-          over_under_2_5: { scelta: ouChoice, fiducia: toNum(ouR.fiducia) ?? Math.max(poisson.over25, poisson.under25), quote: oddPair(realOuOdd, ouR.quote, 1.85) },
-          gol_nogol: { scelta: ggChoice, fiducia: toNum(ggR.fiducia) ?? Math.max(poisson.gol, poisson.nogol), quote: oddPair(realGgOdd, ggR.quote, 1.78) },
+          over_under_2_5: { scelta: ouChoice, fiducia: toNum(ouR.fiducia) ?? Math.max(poisson.over25, poisson.under25), quote: oddPair(realOuOdd, ouR.quote, ouFairOdd) },
+          gol_nogol: { scelta: ggChoice, fiducia: toNum(ggR.fiducia) ?? Math.max(poisson.gol, poisson.nogol), quote: oddPair(realGgOdd, ggR.quote, ggFairOdd) },
         },
-        mercati_corner: { stima: estC, linea: linC, scelta: String(cRaw.scelta || (cProb >= 50 ? "Over" : "Under")), fiducia: toNum(cRaw.fiducia) ?? Math.max(cProb, 100 - cProb), quote: oddPair(null, cRaw.quote, 1.82) },
+        mercati_corner: { stima: estC, linea: linC, scelta: String(cRaw.scelta || (cProb >= 50 ? "Over" : "Under")), fiducia: toNum(cRaw.fiducia) ?? Math.max(cProb, 100 - cProb), quote: oddPair(null, cRaw.quote, 1.80) },
         stima_tiri: {
           casa_totali: cTot, trasferta_totali: tTot, casa_porta: cPor, trasferta_porta: tPor,
-          totale_match: mTot, linea_totali: lTot, scelta_totali: String(shRaw.scelta_totali || "Over"), fiducia_totali: toNum(shRaw.fiducia_totali) ?? poissonOverProb(mTot, lTot), quote_totali: oddPair(null, shRaw.quote_totali, 1.83),
-          totale_porta: mPor, linea_porta: lPor, scelta_porta: String(shRaw.scelta_porta || "Over"), fiducia_porta: toNum(shRaw.fiducia_porta) ?? poissonOverProb(mPor, lPor), quote_porta: oddPair(null, shRaw.quote_porta, 1.85),
+          totale_match: mTot, linea_totali: lTot, scelta_totali: String(shRaw.scelta_totali || "Over"), fiducia_totali: toNum(shRaw.fiducia_totali) ?? poissonOverProb(mTot, lTot), quote_totali: oddPair(null, shRaw.quote_totali, 1.80),
+          totale_porta: mPor, linea_porta: lPor, scelta_porta: String(shRaw.scelta_porta || "Over"), fiducia_porta: toNum(shRaw.fiducia_porta) ?? poissonOverProb(mPor, lPor), quote_porta: oddPair(null, shRaw.quote_porta, 1.82),
         },
         tiratori: asArr(ai.tiratori).slice(0, 4).map((item) => {
           const t = asObj(item);
@@ -474,8 +488,4 @@ Usa SOLO giocatori reali della stagione 2026/2027 (zero giocatori ceduti in stag
       } catch {}
     }
 
-    return NextResponse.json(analysis);
-  } catch (err: unknown) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Errore analisi." }, { status: 500 });
-  }
-}
+    return NextResponse.
