@@ -281,7 +281,7 @@ function DeepResearchLoader({ back }: { back: React.ReactNode }) {
   useEffect(() => {
     const interval = setInterval(() => {
       setStep((prev) => (prev < steps.length - 1 ? prev + 1 : prev));
-    }, 8500);
+    }, 5000);
     return () => clearInterval(interval);
   }, []);
 
@@ -295,7 +295,7 @@ function DeepResearchLoader({ back }: { back: React.ReactNode }) {
         </div>
         <p className="text-xs text-em font-medium">{steps[step]}</p>
         <p className="text-[11px] text-zinc-400 mt-1.5">
-          Tempo stimato: 30–45 secondi per raccogliere tutti i dati reali senza campi vuoti.
+          Tempo stimato: 15–25 secondi per raccogliere tutti i dati reali.
         </p>
       </div>
       <div className="space-y-4 animate-pulse">
@@ -319,14 +319,29 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
   const load = async (refresh = false) => {
     setBusy(true);
     setErr("");
-    const r = await fetch(`/api/analysis/${id}${refresh ? "?refresh=1" : ""}`);
-    if (r.status === 401) {
-      location.href = "/";
-      return;
+    try {
+      const r = await fetch(`/api/analysis/${id}${refresh ? "?refresh=1" : ""}`);
+      if (r.status === 401) {
+        location.href = "/";
+        return;
+      }
+      const rawText = await r.text();
+      let j: any = null;
+      try {
+        j = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Timeout o risposta non valida dal server (${r.status}). Premi Riprova.`);
+      }
+      if (r.ok && j) {
+        setD(j);
+      } else {
+        setErr(j?.error || `Errore server (${r.status})`);
+      }
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : "Errore di connessione. Riprova.");
+    } finally {
+      setBusy(false);
     }
-    const j = await r.json();
-    r.ok ? setD(j) : setErr(j.error);
-    setBusy(false);
   };
 
   useEffect(() => {
@@ -343,7 +358,15 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
     return (
       <main className="max-w-xl mx-auto px-4 pt-4">
         {back}
-        <p className="rounded-2xl border border-am/40 bg-am/10 text-am p-4 mt-3 text-sm break-words">{err}</p>
+        <div className="rounded-2xl border border-am/40 bg-am/10 text-am p-4 mt-3 text-sm break-words">
+          <p>{err}</p>
+          <button
+            onClick={() => load(true)}
+            className="mt-3 h-10 px-4 rounded-xl bg-am text-bg font-bold text-xs active:scale-95 transition"
+          >
+            Riprova analisi
+          </button>
+        </div>
       </main>
     );
 
@@ -411,7 +434,7 @@ export default function Match({ params }: { params: Promise<{ id: string }> }) {
           disabled={busy}
           className="h-9 px-3.5 rounded-full bg-card border border-line text-xs font-semibold active:scale-95 transition disabled:opacity-50 hover:border-em/40"
         >
-          {busy ? "Aggiorno (30-45s)…" : "Ricalcola analisi"}
+          {busy ? "Aggiorno…" : "Ricalcola analisi"}
         </button>
       </div>
 
