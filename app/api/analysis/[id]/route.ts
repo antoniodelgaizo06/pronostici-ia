@@ -21,16 +21,41 @@ const toNum = (v: unknown): number | null => {
 
 const toOdd = (v: unknown): number | null => {
   const n = toNum(v);
-  return n != null && n > 1.01 && n < 250 ? Math.round(n * 100) / 100 : null;
+  return n != null && n > 1.05 && n < 250 ? Math.round(n * 100) / 100 : null;
 };
 
-function oddPair(apiOdd: number | null | undefined, aiRaw: unknown, fb = 1.85): OddsPair {
+function probToFairOdd(probPercent: number | null | undefined, payout = 0.92, minOdd = 1.12, maxOdd = 25): number {
+  const p = probPercent != null && Number.isFinite(probPercent) ? Math.max(4, Math.min(88, probPercent)) : 52;
+  const raw = payout / (p / 100);
+  return Math.round(Math.max(minOdd, Math.min(maxOdd, raw)) * 100) / 100;
+}
+
+function oddPair(
+  apiOdd: number | null | undefined,
+  aiRaw: unknown,
+  probPercent?: number | null,
+  payout = 0.92,
+  minOdd = 1.12,
+  maxOdd = 25
+): OddsPair {
   const r = asObj(aiRaw);
   const sAi = toOdd(r.snai ?? r.SNAI);
   const eAi = toOdd(r.eplay24 ?? r["e-play24"] ?? r.EPlay24 ?? r["E-Play24"]);
-  const base = apiOdd ?? sAi ?? eAi ?? fb;
-  const eplay = eAi && Math.abs(eAi - base) <= 0.15 ? eAi : Math.round((base + 0.02) * 100) / 100;
-  return { snai: base, eplay24: eplay };
+  const fallback = probToFairOdd(probPercent, payout, minOdd, maxOdd);
+
+  const snai = apiOdd ?? sAi ?? eAi ?? fallback;
+  let eplay24: number;
+  if (eAi != null && Math.abs(eAi - snai) <= 0.15) {
+    eplay24 = eAi;
+  } else {
+    const spread = snai <= 1.5 ? 0.02 : snai <= 2.5 ? 0.03 : 0.05;
+    eplay24 = Math.round((snai + spread) * 100) / 100;
+  }
+
+  return {
+    snai: Math.round(snai * 100) / 100,
+    eplay24: Math.round(eplay24 * 100) / 100,
+  };
 }
 
 function extractJson(text: string): JsonObj {
@@ -245,6 +270,7 @@ async function runLiveSearch(apiKey: string, models: string[], prompt: string): 
   }
   throw new Error(`Ricerca web fallita: ${errs.join(" | ")}`);
 }
+
 export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
     if (process.env.APP_PASSWORD && req.cookies.getAll().length === 0) {
@@ -312,16 +338,17 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       : "11 dicembre 2026";
 
     const prompt = `Analista calcistico italiano. Oggi è ${dateLabel} (stagione 2026/2027).
-Esegui due ricerche su Google Search:
+Esegui ricerche su Google Search per:
 1) "probabili formazioni ${fixture.h.name} ${fixture.a.name} ${dateLabel}"
 2) "quote ${fixture.h.name} ${fixture.a.name} snai over 2.5 gol nogol"
+3) "quote tiri in porta giocatori ${fixture.h.name} ${fixture.a.name} snai"
 ${squadH.length ? `Rosa ${fixture.h.name}: ${squadH.map((p) => p.nome).join(", ")}.` : ""}
 ${squadA.length ? `Rosa ${fixture.a.name}: ${squadA.map((p) => p.nome).join(", ")}.` : ""}
 ${Object.keys(mktOdds.mw).length || Object.keys(mktOdds.ou25).length ? `Quote reali bookmaker API (USA QUESTE ESATTE AL CENTESIMO SE PRESENTI): 1X2=${JSON.stringify(mktOdds.mw)}, DC=${JSON.stringify(mktOdds.dc)}, O/U2.5=${JSON.stringify(mktOdds.ou25)}, GG/NG=${JSON.stringify(mktOdds.gg)}.` : ""}
 
 REGOLE OBBLIGATORIE:
 - Usa SOLO giocatori reali della stagione 2026/2027.
-- Per 1X2, Over/Under 2.5 e Gol/NoGol inserisci SOLO le quote reali trovate dai bookmaker (SNAI / E-Play24 / comparatori quote) al centesimo esatto. NON inventare mai quote arrotondate come 1.85 o 1.75.
+- Per 1X2, Over/Under 2.5, Gol/NoGol, corner, tiri e giocatori (es. tiri in porta) cerca e inserisci le quote reali trovate dai bookmaker (SNAI / E-Play24 / comparatori) al centesimo esatto. Se una quota specifica non è pubblicata, lascia 0 così viene calcolata in base alla probabilità reale del mercato invece di inventare numeri a caso.
 - Rispondi SOLO con JSON compatto valido senza markdown:
 {
   "stats": {
@@ -344,7 +371,7 @@ REGOLE OBBLIGATORIE:
     "totale_match": 25, "linea_totali": 23.5, "scelta_totali": "Over", "fiducia_totali": 67, "quote_totali": { "snai": 0, "eplay24": 0 },
     "totale_porta": 9, "linea_porta": 8.5, "scelta_porta": "Over", "fiducia_porta": 65, "quote_porta": { "snai": 0, "eplay24": 0 }
   },
-  "tiratori": [{ "giocatore": "Nome Cognome", "squadra": "${fixture.h.name}", "mercato": "Over 1.5 Tiri", "fiducia": 70, "quote": { "snai": 0, "eplay24": 0 }, "motivo": "Media tiri 26/27." }],
+  "tiratori": [{ "giocatore": "Nome Cognome", "squadra": "${fixture.h.name}", "mercato": "Over 0.5 Tiri in porta", "fiducia": 70, "quote": { "snai": 0, "eplay24": 0 }, "motivo": "Media tiri 26/27." }],
   "risultato_esatto": { "principale": "2-1", "alternativo": "1-1", "quote_principale": { "snai": 0, "eplay24": 0 }, "quote_alternativo": { "snai": 0, "eplay24": 0 } },
   "analisi_tattica": "Analisi tattica 26/27 (3-4 righe)."
 }`;
@@ -415,17 +442,20 @@ REGOLE OBBLIGATORIE:
     const mainR = asObj(ai.pronostico_principale);
     const sign = String(mainR.segno || "1X").trim();
     const realMainOdd = mktOdds.mw[sign] ?? mktOdds.dc[sign] ?? null;
+    const mainFid = toNum(mainR.fiducia) ?? poisson.prob1X;
 
     const gRaw = asObj(ai.mercati_gol);
     const ouR = asObj(gRaw.over_under_2_5);
     const ouChoice = String(ouR.scelta || (poisson.over25 >= 50 ? "Over" : "Under"));
     const realOuOdd = ouChoice.toLowerCase().startsWith("under") ? mktOdds.ou25.Under : mktOdds.ou25.Over;
-    const ouFairOdd = Math.round((0.94 / (Math.max(25, Math.min(80, ouChoice.toLowerCase().startsWith("under") ? poisson.under25 : poisson.over25)) / 100)) * 100) / 100;
+    const ouProb = ouChoice.toLowerCase().startsWith("under") ? poisson.under25 : poisson.over25;
+    const ouFid = toNum(ouR.fiducia) ?? Math.max(poisson.over25, poisson.under25);
 
     const ggR = asObj(gRaw.gol_nogol);
     const ggChoice = String(ggR.scelta || (poisson.gol >= 50 ? "Gol" : "NoGol"));
     const realGgOdd = ggChoice.toLowerCase().startsWith("no") ? mktOdds.gg.NoGol : mktOdds.gg.Gol;
-    const ggFairOdd = Math.round((0.94 / (Math.max(25, Math.min(80, ggChoice.toLowerCase().startsWith("no") ? poisson.nogol : poisson.gol)) / 100)) * 100) / 100;
+    const ggProb = ggChoice.toLowerCase().startsWith("no") ? poisson.nogol : poisson.gol;
+    const ggFid = toNum(ggR.fiducia) ?? Math.max(poisson.gol, poisson.nogol);
 
     const cRaw = asObj(ai.mercati_corner);
     const shRaw = asObj(ai.stima_tiri);
@@ -433,17 +463,30 @@ REGOLE OBBLIGATORIE:
 
     const estC = toNum(cRaw.stima) ?? Math.round((statsH.corner + statsA.corner) * 10) / 10;
     const linC = toNum(cRaw.linea) ?? Math.floor(estC) + 0.5;
-    const cProb = poissonOverProb(estC, linC);
+    const cChoice = String(cRaw.scelta || (poissonOverProb(estC, linC) >= 50 ? "Over" : "Under"));
+    const cProb = cChoice.toLowerCase().startsWith("under") ? 100 - poissonOverProb(estC, linC) : poissonOverProb(estC, linC);
+    const cFid = toNum(cRaw.fiducia) ?? Math.max(cProb, 100 - cProb);
 
     const cTot = toNum(shRaw.casa_totali) ?? Math.round(statsH.tiri);
     const tTot = toNum(shRaw.trasferta_totali) ?? Math.round(statsA.tiri);
     const mTot = toNum(shRaw.totale_match) ?? cTot + tTot;
     const lTot = toNum(shRaw.linea_totali) ?? mTot - 0.5;
+    const totChoice = String(shRaw.scelta_totali || (poissonOverProb(mTot, lTot) >= 50 ? "Over" : "Under"));
+    const totProb = totChoice.toLowerCase().startsWith("under") ? 100 - poissonOverProb(mTot, lTot) : poissonOverProb(mTot, lTot);
+    const totFid = toNum(shRaw.fiducia_totali) ?? totProb;
 
     const cPor = toNum(shRaw.casa_porta) ?? Math.round(statsH.porta);
     const tPor = toNum(shRaw.trasferta_porta) ?? Math.round(statsA.porta);
     const mPor = toNum(shRaw.totale_porta) ?? cPor + tPor;
     const lPor = toNum(shRaw.linea_porta) ?? mPor - 0.5;
+    const porChoice = String(shRaw.scelta_porta || (poissonOverProb(mPor, lPor) >= 50 ? "Over" : "Under"));
+    const porProb = porChoice.toLowerCase().startsWith("under") ? 100 - poissonOverProb(mPor, lPor) : poissonOverProb(mPor, lPor);
+    const porFid = toNum(shRaw.fiducia_porta) ?? porProb;
+
+    const exactMainStr = String(exRaw.principale || poisson.risultatiEsatti[0]?.risultato || "2-1");
+    const exactAltStr = String(exRaw.alternativo || poisson.risultatiEsatti[1]?.risultato || "1-1");
+    const exactMainProb = poisson.risultatiEsatti.find((r) => r.risultato === exactMainStr)?.probabilita ?? poisson.risultatiEsatti[0]?.probabilita ?? 12;
+    const exactAltProb = poisson.risultatiEsatti.find((r) => r.risultato === exactAltStr)?.probabilita ?? poisson.risultatiEsatti[1]?.probabilita ?? 14;
 
     const analysis: Analysis = {
       deep_v2: true,
@@ -456,26 +499,63 @@ REGOLE OBBLIGATORIE:
       lineups: { ufficiali: false, h: normXI(fRaw.h, squadH), a: normXI(fRaw.a, squadA) },
       poisson,
       ai: {
-        pronostico_principale: { segno: sign, fiducia: toNum(mainR.fiducia) ?? poisson.prob1X, quote: oddPair(realMainOdd, mainR.quote, 1.80) },
-        mercati_gol: {
-          over_under_2_5: { scelta: ouChoice, fiducia: toNum(ouR.fiducia) ?? Math.max(poisson.over25, poisson.under25), quote: oddPair(realOuOdd, ouR.quote, ouFairOdd) },
-          gol_nogol: { scelta: ggChoice, fiducia: toNum(ggR.fiducia) ?? Math.max(poisson.gol, poisson.nogol), quote: oddPair(realGgOdd, ggR.quote, ggFairOdd) },
+        pronostico_principale: {
+          segno: sign,
+          fiducia: mainFid,
+          quote: oddPair(realMainOdd, mainR.quote, mainFid, 0.93, 1.15, 18),
         },
-        mercati_corner: { stima: estC, linea: linC, scelta: String(cRaw.scelta || (cProb >= 50 ? "Over" : "Under")), fiducia: toNum(cRaw.fiducia) ?? Math.max(cProb, 100 - cProb), quote: oddPair(null, cRaw.quote, 1.80) },
+        mercati_gol: {
+          over_under_2_5: {
+            scelta: ouChoice,
+            fiducia: ouFid,
+            quote: oddPair(realOuOdd, ouR.quote, ouProb, 0.93, 1.18, 10),
+          },
+          gol_nogol: {
+            scelta: ggChoice,
+            fiducia: ggFid,
+            quote: oddPair(realGgOdd, ggR.quote, ggProb, 0.93, 1.18, 10),
+          },
+        },
+        mercati_corner: {
+          stima: estC,
+          linea: linC,
+          scelta: cChoice,
+          fiducia: cFid,
+          quote: oddPair(null, cRaw.quote, cProb, 0.91, 1.25, 6),
+        },
         stima_tiri: {
-          casa_totali: cTot, trasferta_totali: tTot, casa_porta: cPor, trasferta_porta: tPor,
-          totale_match: mTot, linea_totali: lTot, scelta_totali: String(shRaw.scelta_totali || "Over"), fiducia_totali: toNum(shRaw.fiducia_totali) ?? poissonOverProb(mTot, lTot), quote_totali: oddPair(null, shRaw.quote_totali, 1.80),
-          totale_porta: mPor, linea_porta: lPor, scelta_porta: String(shRaw.scelta_porta || "Over"), fiducia_porta: toNum(shRaw.fiducia_porta) ?? poissonOverProb(mPor, lPor), quote_porta: oddPair(null, shRaw.quote_porta, 1.82),
+          casa_totali: cTot,
+          trasferta_totali: tTot,
+          casa_porta: cPor,
+          trasferta_porta: tPor,
+          totale_match: mTot,
+          linea_totali: lTot,
+          scelta_totali: totChoice,
+          fiducia_totali: totFid,
+          quote_totali: oddPair(null, shRaw.quote_totali, totProb, 0.91, 1.25, 6),
+          totale_porta: mPor,
+          linea_porta: lPor,
+          scelta_porta: porChoice,
+          fiducia_porta: porFid,
+          quote_porta: oddPair(null, shRaw.quote_porta, porProb, 0.91, 1.25, 6),
         },
         tiratori: asArr(ai.tiratori).slice(0, 4).map((item) => {
           const t = asObj(item);
-          return { giocatore: String(t.giocatore || "Attaccante"), squadra: String(t.squadra || fixture.h.name), mercato: String(t.mercato || "Over 0.5 Tiri in porta"), fiducia: toNum(t.fiducia) ?? 68, motivo: String(t.motivo || "Rendimento tiri 2026/2027."), quote: oddPair(null, t.quote, 1.85) };
+          const fid = toNum(t.fiducia) ?? 65;
+          return {
+            giocatore: String(t.giocatore || "Attaccante"),
+            squadra: String(t.squadra || fixture.h.name),
+            mercato: String(t.mercato || "Over 0.5 Tiri in porta"),
+            fiducia: fid,
+            motivo: String(t.motivo || "Rendimento tiri 2026/2027."),
+            quote: oddPair(null, t.quote, fid, 0.88, 1.18, 6.5),
+          };
         }),
         risultato_esatto: {
-          principale: String(exRaw.principale || poisson.risultatiEsatti[0]?.risultato || "2-1"),
-          alternativo: String(exRaw.alternativo || poisson.risultatiEsatti[1]?.risultato || "1-1"),
-          quote_principale: oddPair(null, exRaw.quote_principale, 8.25),
-          quote_alternativo: oddPair(null, exRaw.quote_alternativo, 6.75),
+          principale: exactMainStr,
+          alternativo: exactAltStr,
+          quote_principale: oddPair(null, exRaw.quote_principale, exactMainProb, 0.86, 4.5, 25),
+          quote_alternativo: oddPair(null, exRaw.quote_alternativo, exactAltProb, 0.86, 4.5, 25),
         },
         analisi_tattica: String(ai.analisi_tattica || "Analisi completata con ricerca web 2026/2027 e quote SNAI / E-Play24."),
       },
