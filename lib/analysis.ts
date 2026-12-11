@@ -130,4 +130,24 @@ export function buildFallbackAnalysis(fixture: Fx, raw: unknown): Analysis {
         fiducia_porta: toNum(shRaw.fiducia_porta, 64),
         quote_porta: normOdd(shRaw.quote_porta, 1.82),
       },
-      tir
+      tiratori: asArr(parsed.tiratori).map((item) => {
+        const t = asObj(item);
+        return {
+          giocatore: String(t.giocatore || "Giocatore"),
+          squadra: String(t.squadra || fixture.h.name),
+          mercato: String(t.mercato || "Over 0.5 Tiri in porta"),
+          fiducia: toNum(t.fiducia, 65),
+          motivo: String(t.motivo || "Rendimento tiri stagionale."),
+          quote: normOdd(t.quote, 1.85),
+        };
+      }),
+      risultato_esatto: {
+        principale: String(exRaw.principale || "2-1"),
+        alternativo: String(exRaw.alternativo || "1-1"),
+        quote_principale: normOdd(exRaw.quote_principale, 8.25),
+        quote_alternativo: normOdd(exRaw.quote_alternativo, 6.75),
+      },
+      analisi_tattica: String(parsed.analisi_tattica || "Analisi tattica completata."),
+    },
+  };
+}
