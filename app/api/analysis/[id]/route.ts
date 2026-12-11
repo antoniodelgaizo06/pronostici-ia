@@ -140,6 +140,48 @@ function buildApiStats(fixtures: unknown[] | null, teamId: number) {
   return { form: form.reverse(), gol: Math.round((gf / n) * 100) / 100, subiti: Math.round((ga / n) * 100) / 100 };
 }
 
+function parseSquad(raw: unknown[] | null): PlayerXI[] {
+  if (!raw?.length) return [];
+  const mapPos = (p: string) => {
+    const u = p.toUpperCase();
+    if (u.startsWith("G")) return "P";
+    if (u.startsWith("D")) return "D";
+    if (u.startsWith("M")) return "C";
+    return "A";
+  };
+  return asArr(asObj(raw[0]).players)
+    .map((item, idx) => {
+      const p = asObj(item);
+      return { num: toNum(p.number) ?? idx + 1, nome: String(p.name || "").trim(), pos: mapPos(String(p.position || "M")) };
+    })
+    .filter((p) => p.nome.length > 0);
+}
+
+function parseApiInjuries(raw: unknown[] | null, homeId: number, awayId: number) {
+  const h: string[] = [];
+  const a: string[] = [];
+  for (const item of asArr(raw)) {
+    const r = asObj(item);
+    const tid = toNum(asObj(r.team).id);
+    const name = String(asObj(r.player).name || "").trim();
+    const reason = String(asObj(r.player).reason || asObj(r.player).type || "Indisponibile").trim();
+    if (!name) continue;
+    const label = `${name} (${reason})`;
+    if (tid === homeId && !h.includes(label)) h.push(label);
+    else if (tid === awayId && !a.includes(label)) a.push(label);
+  }
+  return { h, a };
+}
+
+function parseCoach(raw: unknown[] | null): string {
+  if (!raw?.length) return "";
+  for (const item of raw) {
+    const c = asObj(item);
+    if (asArr(c.career).some((st) => asObj(st).end == null) && c.name) return String(c.name);
+  }
+  return String(asObj(raw[0]).name || "");
+}
+
 async function discoverModels(apiKey: string): Promise<string[]> {
   const fb = ["gemini-2.5-flash", "gemini-2.0-flash"];
   const bad = ["lite", "tts", "audio", "image", "vision", "embedding", "aqa", "robotics", "computer"];
@@ -168,13 +210,10 @@ async function discoverModels(apiKey: string): Promise<string[]> {
 }
 
 async function callGemini(apiKey: string, model: string, prompt: string, withSearch: boolean): Promise<JsonObj> {
-  const cfg: Record<string, unknown> = { temperature: 0.2 };
+  const cfg: Record<string, unknown> = { temperature: 0.15 };
   if (model.includes("2.5")) cfg.thinkingConfig = { thinkingBudget: 0 };
   if (!withSearch) cfg.responseMimeType = "application/json";
-  const body: Record<string, unknown> = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: cfg,
-  };
+  const body: Record<string, unknown> = { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: cfg };
   if (withSearch) body.tools = [{ google_search: {} }];
 
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
@@ -194,18 +233,10 @@ async function callGemini(apiKey: string, model: string, prompt: string, withSea
 async function runSearch(apiKey: string, models: string[], prompt: string): Promise<JsonObj> {
   const errs: string[] = [];
   for (const model of models.slice(0, 5)) {
-    try {
-      return await callGemini(apiKey, model, prompt, true);
-    } catch (e: unknown) {
-      errs.push(e instanceof Error ? e.message : String(e));
-    }
+    try { return await callGemini(apiKey, model, prompt, true); } catch (e: unknown) { errs.push(e instanceof Error ? e.message : String(e)); }
   }
   for (const model of models.slice(0, 3)) {
-    try {
-      return await callGemini(apiKey, model, prompt, false);
-    } catch (e: unknown) {
-      errs.push(e instanceof Error ? e.message : String(e));
-    }
+    try { return await callGemini(apiKey, model, prompt, false); } catch (e: unknown) { errs.push(e instanceof Error ? e.message : String(e)); }
   }
   throw new Error(`Ricerca IA fallita: ${errs.join(" | ")}`);
 }
@@ -260,17 +291,27 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
     }
     const fixture: Fx = found;
 
-    const [lineupsRaw, homeLast, awayLast, oddsRaw, models] = await Promise.all([
+    const [lineupsRaw, homeLast, awayLast, oddsRaw, squadHRaw, squadARaw, injuriesRaw, coachHRaw, coachARaw, models] = await Promise.all([
       fetchApiFootball(`/fixtures/lineups?fixture=${fixtureId}`),
       fixture.h.id ? fetchApiFootball(`/fixtures?team=${fixture.h.id}&last=5`) : Promise.resolve(null),
       fixture.a.id ? fetchApiFootball(`/fixtures?team=${fixture.a.id}&last=5`) : Promise.resolve(null),
       fetchApiFootball(`/odds?fixture=${fixtureId}`),
+      fixture.h.id ? fetchApiFootball(`/players/squads?team=${fixture.h.id}`) : Promise.resolve(null),
+      fixture.a.id ? fetchApiFootball(`/players/squads?team=${fixture.a.id}`) : Promise.resolve(null),
+      fetchApiFootball(`/injuries?fixture=${fixtureId}`),
+      fixture.h.id ? fetchApiFootball(`/coachs?team=${fixture.h.id}`) : Promise.resolve(null),
+      fixture.a.id ? fetchApiFootball(`/coachs?team=${fixture.a.id}`) : Promise.resolve(null),
       discoverModels(apiKey),
     ]);
 
     const snaiApi = parseSnaiApi(oddsRaw);
     const apiH = buildApiStats(homeLast, fixture.h.id);
     const apiA = buildApiStats(awayLast, fixture.a.id);
+    const squadH = parseSquad(squadHRaw);
+    const squadA = parseSquad(squadARaw);
+    const apiInj = parseApiInjuries(injuriesRaw, fixture.h.id, fixture.a.id);
+    const coachH = parseCoach(coachHRaw);
+    const coachA = parseCoach(coachARaw);
 
     let officialLineups: { ufficiali: boolean; h: TeamLineup; a: TeamLineup } | undefined;
     if (Array.isArray(lineupsRaw) && lineupsRaw.length >= 2) {
@@ -290,10 +331,19 @@ export async function GET(req: NextRequest, context: { params: Promise<{ id: str
       officialLineups = { ufficiali: true, h: mapOff(hE), a: mapOff(aE) };
     }
 
-    const prompt = `Analista calcistico italiano. Usa Google Search per i dati reali della stagione 2026/2027 di ${fixture.h.name} vs ${fixture.a.name} (${fixture.lg.name}).
-Dati API: Casa ${JSON.stringify(apiH)}, Trasferta ${JSON.stringify(apiA)}, SNAI ${JSON.stringify(snaiApi)}.
-${officialLineups ? `Formazioni ufficiali: ${JSON.stringify(officialLineups)}.` : "Cerca probabili formazioni 2026/2027 (11 titolari con num, nome, pos P/D/C/A, modulo, allenatore) e infortunati reali."}
-Restituisci SOLO JSON valido senza markdown con valori reali 2026/2027 e quote SNAI ed E-Play24 (>1.05):
+    const squadHText = squadH.length ? squadH.map((p) => `#${p.num} ${p.nome} (${p.pos})`).join(", ") : "Cerca rosa attuale dicembre 2026";
+    const squadAText = squadA.length ? squadA.map((p) => `#${p.num} ${p.nome} (${p.pos})`).join(", ") : "Cerca rosa attuale dicembre 2026";
+
+    const prompt = `Sei un analista calcistico italiano. Oggi è Dicembre 2026 (stagione 2026/2027). Cerca su Google Search: "probabili formazioni ${fixture.h.name} ${fixture.a.name} dicembre 2026" e quote SNAI ed E-Play24.
+Dati ufficiali API-Football 2026/2027:
+- Casa (${fixture.h.name}, All. ${coachH || "cerca"}): Stats ${JSON.stringify(apiH)}, Indisponibili ${JSON.stringify(apiInj.h)}
+- Trasferta (${fixture.a.name}, All. ${coachA || "cerca"}): Stats ${JSON.stringify(apiA)}, Indisponibili ${JSON.stringify(apiInj.a)}
+- Quote SNAI rilevate: ${JSON.stringify(snaiApi)}
+- ROSA UFFICIALE ${fixture.h.name} 2026/2027: [${squadHText}]
+- ROSA UFFICIALE ${fixture.a.name} 2026/2027: [${squadAText}]
+
+REGOLA OBBLIGATORIA: Scegli gli 11 titolari e i tiratori SOLO ed ESCLUSIVAMENTE dalle rose ufficiali 2026/2027 elencate sopra (zero giocatori trasferiti in stagioni passate).
+Restituisci SOLO JSON valido senza markdown con quote decimali SNAI ed E-Play24 (>1.05):
 {
   "stats": {
     "h": { "form": ["V","N","V","P","V"], "gol": 1.6, "subiti": 1.1, "corner": 5.4, "corner_conc": 4.2, "tiri": 13.5, "porta": 4.8 },
@@ -301,8 +351,8 @@ Restituisci SOLO JSON valido senza markdown con valori reali 2026/2027 e quote S
   },
   "infortuni": { "h": ["Giocatore (motivo)"], "a": ["Giocatore (motivo)"] },
   "formazioni": {
-    "h": { "modulo": "4-3-3", "allenatore": "Nome", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] },
-    "a": { "modulo": "4-2-3-1", "allenatore": "Nome", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] }
+    "h": { "modulo": "4-3-3", "allenatore": "${coachH || "Allenatore"}", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] },
+    "a": { "modulo": "4-2-3-1", "allenatore": "${coachA || "Allenatore"}", "titolari": [{ "num": 1, "nome": "Cognome", "pos": "P" }] }
   },
   "pronostico_principale": { "segno": "1X", "fiducia": 74, "quote": { "snai": 1.42, "eplay24": 1.45 } },
   "mercati_gol": {
@@ -350,22 +400,59 @@ Restituisci SOLO JSON valido senza markdown con valori reali 2026/2027 e quote S
     };
 
     const poisson = calculatePoisson(statsH.gol, statsH.subiti, statsA.gol, statsA.subiti);
-    const normXI = (raw: unknown): TeamLineup => {
+
+    const normXI = (raw: unknown, squad: PlayerXI[], coachFb: string): TeamLineup => {
       const r = asObj(raw);
-      const list: PlayerXI[] = asArr(r.titolari).slice(0, 11).map((item, idx) => {
-        const p = asObj(item);
-        return {
-          num: toNum(p.num) ?? idx + 1,
-          nome: String(p.nome || p.name || `Titolare ${idx + 1}`).trim(),
-          pos: String(p.pos || (idx === 0 ? "P" : idx < 5 ? "D" : idx < 8 ? "C" : "A")).trim().toUpperCase(),
-        };
-      });
-      return { modulo: String(r.modulo || "4-3-3").trim(), allenatore: String(r.allenatore || "Tecnico").trim(), titolari: list };
+      const parsed: PlayerXI[] = asArr(r.titolari)
+        .map((item, idx) => {
+          const p = asObj(item);
+          return {
+            num: toNum(p.num) ?? idx + 1,
+            nome: String(p.nome || p.name || "").trim(),
+            pos: String(p.pos || "C").trim().toUpperCase(),
+          };
+        })
+        .filter((p) => p.nome.length > 0);
+
+      let finalXI: PlayerXI[] = parsed;
+      if (squad.length >= 11) {
+        const valid: PlayerXI[] = [];
+        for (const p of parsed) {
+          const last = p.nome.toLowerCase().split(/\s+/).pop() || "";
+          if (last.length < 3) continue;
+          const match = squad.find((s) => s.nome.toLowerCase().includes(last));
+          if (match && !valid.some((v) => v.nome === match.nome)) {
+            valid.push({ num: match.num, nome: match.nome, pos: p.pos || match.pos });
+          }
+        }
+        const used = new Set(valid.map((v) => v.nome));
+        const pick = (pos: string, n: number) => squad.filter((s) => s.pos === pos && !used.has(s.nome)).slice(0, n);
+        const filler = [...pick("P", 1), ...pick("D", 4), ...pick("C", 3), ...pick("A", 3), ...squad.filter((s) => !used.has(s.nome))];
+        finalXI = [...valid];
+        for (const f of filler) {
+          if (finalXI.length >= 11) break;
+          if (!finalXI.some((x) => x.nome === f.nome)) finalXI.push(f);
+        }
+      }
+
+      return {
+        modulo: String(r.modulo || "4-3-3").trim(),
+        allenatore: String(coachFb || r.allenatore || "Tecnico").trim(),
+        titolari: finalXI.slice(0, 11),
+      };
     };
 
     const fRaw = asObj(ai.formazioni);
-    const finalLineups = officialLineups || { ufficiali: false, h: normXI(fRaw.h), a: normXI(fRaw.a) };
+    const finalLineups = officialLineups || {
+      ufficiali: false,
+      h: normXI(fRaw.h, squadH, coachH),
+      a: normXI(fRaw.a, squadA, coachA),
+    };
+
     const iRaw = asObj(ai.infortuni);
+    const injH = apiInj.h.length ? apiInj.h : asArr(iRaw.h).length ? asArr(iRaw.h).map(String) : ["Nessun indisponibile segnalato"];
+    const injA = apiInj.a.length ? apiInj.a : asArr(iRaw.a).length ? asArr(iRaw.a).map(String) : ["Nessun indisponibile segnalato"];
+
     const mainR = asObj(ai.pronostico_principale);
     const sign = String(mainR.segno || "1X").trim();
     const apiMain = snaiApi.mw?.[sign === "1" ? "Home" : sign === "2" ? "Away" : sign === "X" ? "Draw" : ""] ?? null;
@@ -395,10 +482,7 @@ Restituisci SOLO JSON valido senza markdown con valori reali 2026/2027 e quote S
       deep_v2: true,
       fixture,
       stats: { h: statsH, a: statsA },
-      injuries: {
-        h: asArr(iRaw.h).length ? asArr(iRaw.h).map(String) : ["Nessun indisponibile segnalato"],
-        a: asArr(iRaw.a).length ? asArr(iRaw.a).map(String) : ["Nessun indisponibile segnalato"],
-      },
+      injuries: { h: injH, a: injA },
       lineups: finalLineups,
       poisson,
       ai: {
@@ -423,7 +507,7 @@ Restituisci SOLO JSON valido senza markdown con valori reali 2026/2027 e quote S
           quote_principale: oddPair(exRaw.quote_principale, 8.25),
           quote_alternativo: oddPair(exRaw.quote_alternativo, 6.75),
         },
-        analisi_tattica: String(ai.analisi_tattica || "Analisi completata con dati reali 2026/2027 e quote SNAI / E-Play24."),
+        analisi_tattica: String(ai.analisi_tattica || "Analisi completata con rose ufficiali 2026/2027 e quote SNAI / E-Play24."),
       },
     };
 
