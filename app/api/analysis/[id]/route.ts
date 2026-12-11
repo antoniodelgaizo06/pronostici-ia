@@ -48,20 +48,6 @@ function extractJson(text: string): JsonObj {
   return asObj(JSON.parse(cleaned.slice(start, end + 1)));
 }
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number
-): Promise<Response> {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(id);
-  }
-}
-
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -108,7 +94,11 @@ async function fetchApiFootball(path: string): Promise<unknown[] | null> {
       };
 
   try {
-    const res = await fetchWithTimeout(`${baseUrl}${path}`, { headers, cache: "no-store" }, 6000);
+    const res = await fetch(`${baseUrl}${path}`, {
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+    });
     if (!res.ok) return null;
     const json = asObj(await res.json());
     return Array.isArray(json.response) && json.response.length > 0 ? json.response : null;
@@ -145,11 +135,11 @@ async function findFixtureFallback(
   }
 
   try {
-    const res = await fetchWithTimeout(
-      `${req.nextUrl.origin}/api/fixtures`,
-      { headers: { cookie: req.headers.get("cookie") || "" }, cache: "no-store" },
-      6000
-    );
+    const res = await fetch(`${req.nextUrl.origin}/api/fixtures`, {
+      headers: { cookie: req.headers.get("cookie") || "" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+    });
     if (res.ok) {
       const json = asObj(await res.json());
       for (const dayRaw of asArr(json.days)) {
@@ -243,10 +233,9 @@ function buildRecentStatsFromApi(fixtures: unknown[] | null, teamId: number) {
 async function discoverFlashModels(apiKey: string): Promise<string[]> {
   const fallback = ["gemini-2.5-flash", "gemini-2.0-flash"];
   try {
-    const res = await fetchWithTimeout(
+    const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { cache: "no-store" },
-      5000
+      { cache: "no-store", signal: AbortSignal.timeout(5000) }
     );
     if (!res.ok) return fallback;
     const json = asObj(await res.json());
@@ -294,7 +283,7 @@ async function runSingleFastSearch(
         generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
-      const res = await fetchWithTimeout(
+      const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
           method: "POST",
@@ -304,8 +293,8 @@ async function runSingleFastSearch(
             tools: [{ google_search: {} }],
             generationConfig,
           }),
-        },
-        22000
+          signal: AbortSignal.timeout(22000),
+        }
       );
 
       if (!res.ok) {
@@ -376,7 +365,7 @@ export async function GET(
       }
     }
 
-    let fixture: Fx | null = null;
+    let foundFixture: Fx | null = null;
     const fxRaw = await fetchApiFootball(`/fixtures?id=${fixtureId}`);
 
     if (fxRaw && fxRaw.length > 0) {
@@ -389,7 +378,7 @@ export async function GET(
       const awayInfo = asObj(teamsInfo.away);
       const goalsInfo = asObj(item.goals);
 
-      fixture = {
+      foundFixture = {
         id: Number(fxInfo.id) || fixtureId,
         date: String(fxInfo.date || ""),
         st: String(fxStatus.short || "NS"),
@@ -414,15 +403,17 @@ export async function GET(
         ready: true,
       };
     } else {
-      fixture = await findFixtureFallback(sb, req, fixtureId);
+      foundFixture = await findFixtureFallback(sb, req, fixtureId);
     }
 
-    if (!fixture || !fixture.h.name || !fixture.a.name) {
+    if (!foundFixture || !foundFixture.h.name || !foundFixture.a.name) {
       return NextResponse.json(
         { error: "Partita non trovata nel palinsesto. Torna alla Home e premi Aggiorna lista." },
         { status: 404 }
       );
     }
+
+    const fixture: Fx = foundFixture;
 
     const [lineupsRaw, homeLastRaw, awayLastRaw, oddsRaw, models] = await Promise.all([
       fetchApiFootball(`/fixtures/lineups?fixture=${fixtureId}`),
@@ -436,10 +427,9 @@ export async function GET(
     const apiHomeGoals = buildRecentStatsFromApi(homeLastRaw, fixture.h.id);
     const apiAwayGoals = buildRecentStatsFromApi(awayLastRaw, fixture.a.id);
 
-    const hasOfficialLineups = Array.isArray(lineupsRaw) && lineupsRaw.length >= 2;
     let officialLineups: { ufficiali: boolean; h: TeamLineup; a: TeamLineup } | undefined;
 
-    if (hasOfficialLineups) {
+    if (Array.isArray(lineupsRaw) && lineupsRaw.length >= 2) {
       const mapOfficial = (entryRaw: unknown): TeamLineup => {
         const entry = asObj(entryRaw);
         const coach = asObj(entry.coach);
@@ -459,9 +449,9 @@ export async function GET(
         };
       };
       const homeEntry =
-        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture!.h.id) || lineupsRaw[0];
+        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture.h.id) || lineupsRaw[0];
       const awayEntry =
-        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture!.a.id) || lineupsRaw[1];
+        lineupsRaw.find((l) => toNum(asObj(asObj(l).team).id) === fixture.a.id) || lineupsRaw[1];
       officialLineups = {
         ufficiali: true,
         h: mapOfficial(homeEntry),
@@ -479,7 +469,7 @@ export async function GET(
 
     const prompt = `Sei un analista calcistico italiano. Usa Google Search per cercare i dati reali della **stagione 2026/2027** per **${fixture.h.name} vs ${fixture.a.name}** (${fixture.lg.name}, ${matchDateIt}).
 Dati API disponibili: Casa ${JSON.stringify(apiHomeGoals)}, Trasferta ${JSON.stringify(apiAwayGoals)}, Quote SNAI ${JSON.stringify(snaiApiOdds)}.
-${hasOfficialLineups ? `Formazioni ufficiali: ${JSON.stringify(officialLineups)}.` : "Cerca le probabili formazioni 2026/2027 (11 titolari con num, cognome e ruolo P/D/C/A, modulo, allenatore) e gli indisponibili reali."}
+${officialLineups ? `Formazioni ufficiali: ${JSON.stringify(officialLineups)}.` : "Cerca le probabili formazioni 2026/2027 (11 titolari con num, cognome e ruolo P/D/C/A, modulo, allenatore) e gli indisponibili reali."}
 
 Restituisci SOLO un JSON valido senza markdown, compilando tutti i campi con valori reali 2026/2027 e quote SNAI ed E-Play24 (numeri decimali > 1.05):
 {
@@ -616,7 +606,7 @@ Restituisci SOLO un JSON valido senza markdown, compilando tutti i campi con val
         const t = asObj(item);
         return {
           giocatore: String(t.giocatore || "Attaccante"),
-          squadra: String(t.squadra || fixture!.h.name),
+          squadra: String(t.squadra || fixture.h.name),
           mercato: String(t.mercato || "Over 0.5 Tiri in porta"),
           fiducia: toNum(t.fiducia) ?? 68,
           motivo: String(t.motivo || "Rendimento tiri 2026/2027."),
@@ -686,4 +676,21 @@ Restituisci SOLO un JSON valido senza markdown, compilando tutti i campi con val
       },
     };
 
-    if
+    if (sb) {
+      try {
+        await sb.from("analyses").upsert({
+          fixture_id: fixtureId,
+          data: analysis,
+          updated_at: new Date().toISOString(),
+        });
+      } catch {
+        // Ignora differenze schema tabella cache
+      }
+    }
+
+    return NextResponse.json(analysis);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Errore durante l'analisi.";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
