@@ -120,7 +120,10 @@ function parseSnaiApi(odds: unknown[] | null) {
 
 function buildApiStats(fixtures: unknown[] | null, teamId: number) {
   if (!fixtures?.length) return null;
-  const fin = fixtures.filter((x) => ["FT", "AET", "PEN"].includes(String(asObj(asObj(x).fixture).status ? asObj(asObj(asObj(x).fixture).status).short : "")));
+  const fin = fixtures.filter((x) => {
+    const st = asObj(asObj(x).fixture).status;
+    return ["FT", "AET", "PEN"].includes(String(asObj(st).short || ""));
+  });
   if (!fin.length) return null;
   const form: string[] = [];
   let gf = 0, ga = 0;
@@ -139,15 +142,20 @@ function buildApiStats(fixtures: unknown[] | null, teamId: number) {
 
 async function discoverModels(apiKey: string): Promise<string[]> {
   const fb = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  const bad = ["lite", "tts", "audio", "image", "vision", "embedding", "aqa", "robotics", "computer"];
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
     if (!res.ok) return fb;
     const list = asArr(asObj(await res.json()).models)
       .map(asObj)
-      .filter((m) => asArr(m.supportedGenerationMethods).map(String).includes("generateContent") && String(m.name || "").includes("flash") && !String(m.name || "").includes("lite"))
+      .filter((m) => {
+        const methods = asArr(m.supportedGenerationMethods).map(String);
+        const name = String(m.name || "").toLowerCase();
+        return methods.includes("generateContent") && name.includes("flash") && !bad.some((b) => name.includes(b));
+      })
       .map((m) => String(m.name || "").replace(/^models\//, ""));
     if (!list.length) return fb;
-    const prio = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash", "gemini-2.5-flash", "gemini-2.0-flash"];
+    const prio = ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash", "gemini-2.0-flash"];
     list.sort((a, b) => {
       const ia = prio.findIndex((p) => a.includes(p));
       const ib = prio.findIndex((p) => b.includes(p));
@@ -159,29 +167,44 @@ async function discoverModels(apiKey: string): Promise<string[]> {
   }
 }
 
+async function callGemini(apiKey: string, model: string, prompt: string, withSearch: boolean): Promise<JsonObj> {
+  const cfg: Record<string, unknown> = { temperature: 0.2 };
+  if (model.includes("2.5")) cfg.thinkingConfig = { thinkingBudget: 0 };
+  if (!withSearch) cfg.responseMimeType = "application/json";
+  const body: Record<string, unknown> = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: cfg,
+  };
+  if (withSearch) body.tools = [{ google_search: {} }];
+
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(18000),
+  });
+  if (!res.ok) throw new Error(`${model} (${res.status})`);
+  const data = asObj(await res.json());
+  const parts = asArr(asObj(asObj(asArr(data.candidates)[0]).content).parts);
+  const txt = parts.map(asObj).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
+  if (!txt) throw new Error(`${model}: vuoto`);
+  return extractJson(txt);
+}
+
 async function runSearch(apiKey: string, models: string[], prompt: string): Promise<JsonObj> {
   const errs: string[] = [];
-  for (const model of models.slice(0, 2)) {
+  for (const model of models.slice(0, 5)) {
     try {
-      const cfg: Record<string, unknown> = { temperature: 0.2 };
-      if (model.includes("2.5")) cfg.thinkingConfig = { thinkingBudget: 0 };
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: cfg }),
-        signal: AbortSignal.timeout(22000),
-      });
-      if (!res.ok) {
-        errs.push(`${model} (${res.status})`);
-        continue;
-      }
-      const data = asObj(await res.json());
-      const parts = asArr(asObj(asObj(asArr(data.candidates)[0]).content).parts);
-      const txt = parts.map(asObj).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
-      if (!txt) { errs.push(`${model}: vuoto`); continue; }
-      return extractJson(txt);
+      return await callGemini(apiKey, model, prompt, true);
     } catch (e: unknown) {
-      errs.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+      errs.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  for (const model of models.slice(0, 3)) {
+    try {
+      return await callGemini(apiKey, model, prompt, false);
+    } catch (e: unknown) {
+      errs.push(e instanceof Error ? e.message : String(e));
     }
   }
   throw new Error(`Ricerca IA fallita: ${errs.join(" | ")}`);
